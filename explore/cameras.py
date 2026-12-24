@@ -5,7 +5,7 @@
     picture = camera.image(hide_boxes=True)      # the same without the boxes
 
 Both lie on the robot's centre plane, so the picture of a mirrored scene is the
-flipped picture. Rendering on this machine: setup/wsl_gl.sh, or MUJOCO_GL=egl.
+flipped picture. To render without a screen: MUJOCO_GL=egl, or setup/wsl_gl.sh under WSL2.
 """
 
 import mujoco

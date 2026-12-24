@@ -20,9 +20,9 @@ Frames: x forward, y left, z up. SI units, radians.
 | file | owner | what |
 |---|---|---|
 | `explore/common.py` | shared | constants and `goal_direction` |
-| `explore/world.py` | world | the endless box field, the moving pool of boxes, the goal pillar |
-| `explore/robots.py` | robots | the three robots behind one description; cameras; falls and hits |
-| `explore/env.py` | task | the Gymnasium environment: observation, reward, phases |
+| `explore/world.py`, `bench_world.py` | world | the endless box field, the moving pool of boxes, the goal pillar; its speed |
+| `explore/robots.py`, `cameras.py`, `show_robots.py` | robots | the three robots behind one description; cameras; falls and hits; pictures of it all |
+| `explore/env.py`, `reward_table.py` | task | the Gymnasium environment: observation, reward, phases; what scripted behaviours earn |
 | `explore/symmetry.py` | task | the left-right mirror, and networks that respect it |
 | `explore/buffer.py`, `runs.py`, `callbacks.py`, `train.py` | tooling | training |
 | `explore/evaluate.py`, `evidence.py`, `upload.py`, `status.py` | tooling | measuring, videos, upload, status |
@@ -54,7 +54,11 @@ class BoxPool:
 Box collision: box geoms have `contype=0, conaffinity=BOX_BIT`. Robot collision
 geoms get `contype |= BOX_BIT`, so boxes touch robots and nothing else.
 Boxes are in geom group `BOX_GROUP`, so a camera can be told not to draw them
-(the "hidden boxes" baseline).
+(the "hidden boxes" baseline). MuJoCo does not draw that group by default: set
+`geomgroup[BOX_GROUP] = 1` in the `MjvOption`.
+
+A reset of the MuJoCo data sends the boxes under the floor. After `Body.reset`:
+`pool.update(xy)`, then `mj_forward`. In a normal step: `update`, then `mj_step`.
 
 ## robots.py
 
@@ -93,7 +97,8 @@ class Body:
 class Camera:
     """The policy's eye: setup is "onboard" or "chase"."""
     def __init__(self, robot, model, data, setup, size=IMAGE_SIZE): ...
-    def image(self, hide_boxes=False) -> np.ndarray       # (size, size, 3) uint8
+    def image(self, hide_boxes=False) -> np.ndarray       # (size, size, 3) uint8; refreshes body and box positions itself
+    def close(self) -> None
 ```
 
 Both cameras lie on the robot's centre plane. The chase camera follows position
@@ -109,6 +114,7 @@ class ExploreEnv(gym.Env):
     observation_space: Dict(image: (64, 64, 3) uint8, state: (n,) float32, goal: (2,) float32)
     action_space: Box(-1, 1, (len(robot.joints),))
     mirror: symmetry.Mirror
+    state_floor: np.ndarray       # smallest standard deviation the normaliser divides by, per input
 ```
 
 `goal` = (xi / pi, distance / GOAL_DISTANCE), xi from `common.goal_direction`. It is
@@ -120,7 +126,9 @@ goal), `lateral` (mean |y|), `heading_error` (mean |xi|), `length` (steps),
 `survived` (reached the time limit). Every step: `reward/<term>` for each term.
 
 `reset(seed=s)` fixes everything: field, joint offsets, arm pose.
-`reset(options={"field_seed": int})` fixes the field alone.
+`reset(options={"field_seed": int})` fixes the field alone, and makes sure the
+episode has boxes. It only acts in the dodge phase, where the density is used
+exactly as given.
 
 ## symmetry.py
 
@@ -133,6 +141,9 @@ class Mirror:
 
 class SymmetricPPOPolicy(MultiInputActorCriticPolicy)     # policy_kwargs: mirror=...
 class SymmetricSACPolicy(sac MultiInputPolicy)
+
+class SymmetricNormalize(VecNormalize)                    # `state` only; statistics of each batch and its mirror
+    # SymmetricNormalize(VecTransposeImage(DummyVecEnv([...])), env.mirror, env.state_floor), in this order
 ```
 
 pi(g s) = g pi(s), V(g s) = V(s), Q(g s, g a) = Q(s, a), exactly, for any weights;
