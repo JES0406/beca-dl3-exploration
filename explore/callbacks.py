@@ -41,7 +41,8 @@ class PhaseCurriculum(BaseCallback):
 
     The environment has already begun its next episode when a finished one is
     seen here, so a change takes effect one episode later, and that one
-    episode, still played under the old rules, is not counted."""
+    episode, still played under the old rules, is not counted. Neither are the
+    box-free episodes of the dodge phase: they say nothing about dodging."""
 
     def __init__(self, state=None):
         super().__init__()
@@ -59,16 +60,25 @@ class PhaseCurriculum(BaseCallback):
     def state(self):
         return {"phase": self.phase, "level": self.level, "history": self.history, "episodes": list(self.episodes)}
 
+    def _on_training_start(self):
+        self.box_free = self._no_boxes()
+
+    def _no_boxes(self):
+        """Is the episode that has just begun a box-free one of the dodge phase?"""
+        return self.phase == "dodge" and self.training_env.get_attr("pool")[0].field is None
+
     def _on_step(self):
-        for done, info in zip(self.locals["dones"], self.locals["infos"]):
-            if not done:
-                continue
+        if self.locals["dones"][0]:
+            info = self.locals["infos"][0]
+            box_free, self.box_free = self.box_free, self._no_boxes()
             if self.skip_next:
                 self.skip_next = False
-                continue
-            self.episodes.append({key: float(info[key]) for key in ("survived", "gain", "fall", "box_hit", "length")})
-            if len(self.episodes) == WINDOW:
-                self._decide()
+            elif box_free:      # only to see that walking is not forgotten
+                self.logger.record_mean("episodes/box_free_success", float(success(info)))
+            else:
+                self.episodes.append({key: float(info[key]) for key in ("survived", "gain", "fall", "box_hit", "length")})
+                if len(self.episodes) == WINDOW:
+                    self._decide()
         return True
 
     def rate(self, key):

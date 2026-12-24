@@ -1,0 +1,139 @@
+"""Short runs of the whole training loop on the fake environment."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import torch
+
+from explore import callbacks, runs, train
+from explore.common import REPO
+from explore.evidence import read_curves
+from explore.runs import Policy, read_state, saved_policies
+from fake_env import FakeEnv
+
+SMALL = {"ppo": dict(n_steps=128, batch_size=64, n_epochs=2), "sac": dict(buffer_size=2000, learning_starts=50, batch_size=16)}
+
+
+@pytest.fixture(autouse=True)
+def folders(tmp_path, monkeypatch):
+    monkeypatch.setattr(runs, "RUNS", tmp_path)
+    monkeypatch.setattr(train, "RUNS", tmp_path)
+    monkeypatch.setattr(train, "REFILL", 100)
+    monkeypatch.setattr(callbacks.Progress, "EVERY", 0.5)
+
+
+def config(algorithm, seconds):
+    return dict(algorithm=algorithm, name="x", robot="go2", camera="onboard", seed=0, hours=seconds / 3600, approved=False, commit="")
+
+
+def run(algorithm, seconds, **kwargs):
+    settings = {} if kwargs.get("resume") else SMALL[algorithm]
+    return train.train(config(algorithm, seconds), evidence=False, env_class=FakeEnv, **settings, **kwargs)
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "sac"])
+def test_train_stop_resume(algorithm, monkeypatch):
+    monkeypatch.setattr(callbacks, "WINDOW", 5)
+    seconds = {"ppo": 5, "sac": 12}[algorithm]       # SAC makes about 30 steps per second on a laptop
+    folder = run(algorithm, seconds)
+    state = read_state(folder / "final")
+    # the fake robot never falls, and stands: it passes the first phase only
+    assert state["curriculum"]["phase"] == "walk"
+    assert (folder / "stand_passed" / "model.zip").exists()
+    assert state["hours"] * 3600 >= seconds
+    progress = json.loads((folder / "progress.json").read_text())
+    assert progress["phase"] == "walk" and progress["steps"] > 0 and progress["fall"] == 0
+    assert progress["steps_per_second"] > 0
+    curves = read_curves(folder)
+    assert {"episodes/gain", "curriculum/phase", "health/saturated", "reward/progress", "rollout/ep_rew_mean"} <= curves.keys()
+
+    before = Policy(folder / "final")
+    if algorithm == "ppo":      # a rate that no default gives
+        state["learning_rate"] = 2.5e-5
+        (folder / "final" / "state.json").write_text(json.dumps(state))
+        monkeypatch.setattr(callbacks.AdaptiveLearningRate, "_on_rollout_start", lambda self: None)
+    seen = {}
+    learn = runs.ALGORITHMS[algorithm].learn
+
+    def look(model, *args, **kwargs):
+        seen["same"] = all(torch.equal(a.cpu(), b) for a, b in
+                           zip(model.policy.state_dict().values(), before.model.policy.state_dict().values()))
+        seen["steps"] = model.num_timesteps
+        seen["mean"] = model.get_vec_normalize_env().obs_rms["state"].mean.copy()
+        seen["phase"] = model.get_env().get_attr("next_phase")[0]
+        result = learn(model, *args, **kwargs)
+        seen["rate"] = model.lr_schedule(0.5)
+        return result
+
+    monkeypatch.setattr(runs.ALGORITHMS[algorithm], "learn", look)
+    run(algorithm, seconds + 4, resume=True)
+    assert seen["same"] and seen["steps"] == state["steps"] and seen["phase"] == ("walk", 0.0)
+    assert np.array_equal(seen["mean"], before.normalizer.obs_rms["state"].mean)
+    if algorithm == "ppo":
+        assert seen["rate"] == 2.5e-5
+    after = read_state(folder / "final")
+    assert after["steps"] > state["steps"] and after["hours"] * 3600 >= seconds + 4
+    assert after["curriculum"]["history"] == state["curriculum"]["history"]
+
+
+def test_a_kill_saves_a_checkpoint(monkeypatch):
+    from stable_baselines3 import PPO
+    learn = PPO.learn
+
+    def killed(model, steps, callback, **kwargs):
+        callback.callbacks[0]._on_rollout_end = lambda: os.kill(os.getpid(), signal.SIGTERM)
+        return learn(model, steps, callback, **kwargs)
+
+    monkeypatch.setattr(PPO, "learn", killed)
+    folder = run("ppo", 60)
+    assert not (folder / "final").exists()
+    assert len(saved_policies(folder)) == 1
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+def test_saved_policy_acts_as_the_model():
+    env = FakeEnv()
+    model = train.make_model("ppo", env, **SMALL["ppo"])
+    model.learn(256)
+    (runs.RUNS / "x").mkdir()
+    runs.write_json(runs.RUNS / "x/config.json", config("ppo", 1))
+    runs.save(runs.RUNS / "x/final", model, {})
+    policy = Policy(runs.RUNS / "x/final")
+    observation, _ = env.reset(seed=1)
+    batch = {key: value[None] for key, value in observation.items()}
+    batch = model.get_vec_normalize_env().normalize_obs({**batch, "image": batch["image"].transpose(0, 3, 1, 2)})
+    assert np.allclose(policy.act(observation), model.predict(batch, deterministic=True)[0][0], atol=1e-4)
+    mirrored = env.mirror.observation(observation)       # and it keeps the symmetry, normaliser included
+    assert np.allclose(policy.act(mirrored), env.mirror.action(policy.act(observation)), atol=1e-4)
+
+
+@pytest.mark.parametrize("hours, approved, refused", [("24", False, True), ("0.17", False, True), ("0.1", False, False), ("24", True, False)])
+def test_long_runs_need_approval(monkeypatch, hours, approved, refused):
+    started = []
+    monkeypatch.setattr(train, "train", lambda *args: started.append(args))
+    monkeypatch.setattr(sys, "argv", ["train", "ppo", "--name", "y", "--hours", hours] + ["--approved"] * approved)
+    if refused:
+        with pytest.raises(SystemExit, match="approve"):
+            train.main()
+    else:
+        train.main()
+    assert bool(started) != refused
+
+
+def test_resuming_for_longer_needs_approval(monkeypatch):
+    (runs.RUNS / "x").mkdir()
+    runs.write_json(runs.RUNS / "x/config.json", config("ppo", 60))
+    monkeypatch.setattr(train, "train", lambda *args: pytest.fail("started"))
+    monkeypatch.setattr(sys, "argv", ["train", "ppo", "--name", "x", "--resume", "--hours", "24"])
+    with pytest.raises(SystemExit, match="approve"):
+        train.main()
+
+
+def test_commit_is_recorded():
+    commit = subprocess.run(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert runs.git_commit().startswith(commit) and len(commit) == 40
