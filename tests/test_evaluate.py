@@ -16,7 +16,7 @@ def policy(tmp_path_factory):
     runs.write_json(run / "config.json", dict(algorithm="ppo", name="x", robot="go2", camera="onboard"))
     curriculum = PhaseCurriculum({"phase": "dodge", "level": 5, "history": [[0, "stand", 0.0], [100, "dodge", 0.085]]})
     runs.save(run / "final", make_model("ppo", FakeEnv(), n_steps=64, batch_size=64),
-              {"curriculum": curriculum.state(), "hours": 1.0})
+              {"phase": "dodge", "density": 0.085, "curriculum": curriculum.state(), "hours": 1.0})
     return run / "final"
 
 

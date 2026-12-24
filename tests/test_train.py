@@ -45,6 +45,8 @@ def test_train_stop_resume(algorithm, monkeypatch):
     # the fake robot never falls, and stands: it passes the first phase only
     assert state["curriculum"]["phase"] == "walk"
     assert (folder / "stand_passed" / "model.zip").exists()
+    passed = read_state(folder / "stand_passed")
+    assert passed["phase"] == "stand" and passed["curriculum"]["phase"] == "walk"     # learned in one, goes on in the other
     assert state["hours"] * 3600 >= seconds
     progress = json.loads((folder / "progress.json").read_text())
     assert progress["phase"] == "walk" and progress["steps"] > 0 and progress["fall"] == 0
@@ -79,6 +81,20 @@ def test_train_stop_resume(algorithm, monkeypatch):
     after = read_state(folder / "final")
     assert after["steps"] > state["steps"] and after["hours"] * 3600 >= seconds + 4
     assert after["curriculum"]["history"] == state["curriculum"]["history"]
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "sac"])
+def test_very_short_episodes_are_all_counted(algorithm, monkeypatch):
+    """An untrained robot falls at once: many episodes per rollout, some of one step."""
+    monkeypatch.setattr(callbacks, "WINDOW", 10**6)
+    env = FakeEnv()
+    env.fall_chance = 0.6
+    curriculum = callbacks.PhaseCurriculum()
+    train.make_model(algorithm, env, **SMALL[algorithm]).learn(256, curriculum)
+    lengths = [episode["length"] for episode in curriculum.episodes]
+    assert len(lengths) == len(env.phases_seen) - 1 > 100      # every reset but the first ended an episode
+    assert sum(lengths) + env.t == 256 and min(lengths) == 1
+    assert curriculum.rate("fall") > 0.9 and curriculum.phase == "stand"
 
 
 def test_a_kill_saves_a_checkpoint(monkeypatch):

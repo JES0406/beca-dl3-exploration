@@ -262,7 +262,11 @@ class Keeper(BaseCallback):
         return not (self.stopped or self.finished())
 
     def save(self, name):
-        state = {"curriculum": self.curriculum.state(), "hours": self.hours_used()}
+        # When a phase has just been passed, the curriculum is already in the next one.
+        # The policy belongs to the phase it learned in: its evidence is made there.
+        passed = self.curriculum.phase != self.phase
+        state = {"phase": self.phase, "density": 0.0 if passed else self.curriculum.density,
+                 "curriculum": self.curriculum.state(), "hours": self.hours_used()}
         if self.learning_rate is not None:
             state["learning_rate"] = self.learning_rate.rate
         save(self.folder / name, self.model, state)

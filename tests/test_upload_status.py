@@ -123,12 +123,12 @@ HEALTHY = dict(pid=os.getpid(), steps=2_000_000, hours=5.0, hours_total=24.0, ph
     ({"speed": 0.01, "phase": "stand"}, None),            # standing is the task there
     ({"speed": 0.01, "length": 60.0}, None),              # it falls: something else
     ({"saturated": 0.3}, "at their limit"),
-    ({"time": time.time() - 1200}, "nothing new for 20 minutes"),
+    ({"age": 1200}, "nothing new for 20 minutes"),
     ({"pid": 2**22 + 1}, "not running"),                # above the highest process number
     ({"reward": None}, "not a number: reward"),
 ])
 def test_warnings(run, change, warning):
-    runs.write_json(run / "progress.json", {"time": time.time(), **HEALTHY, **change})
+    runs.write_json(run / "progress.json", {"time": time.time() - change.get("age", 0), **HEALTHY, **change})
     text = status.lines(run, time.time())
     assert "19.0 h left" in text[1]
     found = [line for line in text if line.startswith("!!")]

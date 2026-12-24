@@ -52,6 +52,7 @@ def measure(algorithm, robot, camera, seconds, barrier, results):
     env = ExploreEnv(robot, camera, phase="dodge", density=FULL_DENSITY)
     clock = Clock(FIRST[algorithm], seconds, barrier)
     make_model(algorithm, env, **SMALLER[algorithm]).learn(FOREVER, clock)
+    env.close()
     results.put(clock.speed)
 
 

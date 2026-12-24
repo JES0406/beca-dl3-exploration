@@ -76,8 +76,8 @@ class Film:
         steps = len(self.positions) - 1
         second_ago = self.positions[max(0, steps - CONTROL_HZ)]
         speed = np.linalg.norm(self.positions[-1] - second_ago) * CONTROL_HZ / max(1, min(steps, CONTROL_HZ))
-        lines = [self.title, f"{steps / CONTROL_HZ:4.1f} s    {self.positions[-1][0]:5.1f} m ahead    "
-                             f"{self.positions[-1][1]:+.1f} m to the side    {speed:.1f} m/s"]
+        lines = [self.title, f"{steps / CONTROL_HZ:4.1f} s    {self.positions[-1][0]:z5.1f} m ahead    "
+                             f"{self.positions[-1][1]:+z.1f} m to the side    {speed:z.1f} m/s"]
         image = Image.fromarray(env.render())
         eye = Image.fromarray(observation["image"]).resize((INSET, INSET), Image.NEAREST)
         corner = (image.width - INSET - 8, image.height - INSET - 8)
@@ -93,7 +93,7 @@ class Film:
         """Write the video; its last frame stays for 2 s with how the episode ended."""
         color, _, words = ENDINGS[ending(episode)]
         last = Image.fromarray(self.frames[-1])
-        write(ImageDraw.Draw(last), (10, 60), f"{words.upper()}, {episode['gain']:.1f} m closer to the goal", 26, color)
+        write(ImageDraw.Draw(last), (10, 60), f"{words.upper()}, {episode['gain']:z.1f} m closer to the goal", 26, color)
         imageio.mimsave(path, self.frames + [np.asarray(last)] * (2 * VIDEO_FPS), fps=VIDEO_FPS, macro_block_size=8)
 
 
@@ -157,7 +157,7 @@ def draw_paths(episodes, density, title, path):
         axes.plot(*p[-1], marker, color=color, ms=5, mec="white", mew=0.5)     # small: the box it hit must show
         # episodes are sorted from the best: `place` counts from the worst, as in summarise()
         name = "worst: " if place == 1 else "median: " if place == len(episodes) // 2 + 1 else ""
-        axes.set_title(f"{name}{episode['gain']:.1f} m", fontsize=9, fontweight="bold" if name else "normal", pad=2)
+        axes.set_title(f"{name}{episode['gain']:z.1f} m", fontsize=9, fontweight="bold" if name else "normal", pad=2)
     figure.savefig(path, dpi=110)
     plt.close(figure)
 
@@ -185,7 +185,7 @@ def draw_curves(curves, history, title, path):
         ("Share of joints at their action limit", [("health/saturated", "", BLUE)], None, (0, None)),
     ]
     figure, grid = plt.subplots(2, 3, figsize=(15, 7.5), layout="constrained", sharex=True)
-    last = max((steps[-1] for steps, _ in curves.values()), default=1) / 1e6
+    last = max(1, history[-1][0], *(steps[-1] for steps, _ in curves.values())) / 1e6
     changes = [(step / 1e6, phase) for i, (step, phase, _) in enumerate(history) if i == 0 or history[i - 1][1] != phase]
     for axes, (name, lines, limit, y_range) in zip(grid.flat, panels):
         for tag, label, color in lines:
@@ -206,7 +206,7 @@ def draw_curves(curves, history, title, path):
             end = changes[i + 1][0] if i + 1 < len(changes) else last
             if end - step > 0.06 * last:      # too narrow for its name otherwise
                 axes.annotate(phase, ((step + end) / 2, 1.01), xycoords=("data", "axes fraction"), ha="center", va="bottom", color=INK)
-        if len(lines) > 1:
+        if len(lines) > 1 and axes.get_legend_handles_labels()[0]:
             axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.03), ncols=len(lines), frameon=False)
     for axes in grid[-1]:
         axes.set_xlabel("million steps")
@@ -222,7 +222,7 @@ def make_evidence(folder, processes=2, episodes=EPISODES, env_class=ExploreEnv):
     """Returns the folder of the bundle."""
     folder = Path(folder)
     run, config, state = run_folder(folder), read_config(folder), read_state(folder)
-    _, phase, density = state["curriculum"]["history"][-1]
+    phase, density = state["phase"], state["density"]
     out = run / "evidence" / folder.name
     out.mkdir(parents=True, exist_ok=True)
 
