@@ -1,0 +1,227 @@
+"""The task as a Gymnasium environment: walk towards a far goal between boxes.
+
+    env = ExploreEnv(robot="go2", camera="onboard", phase="dodge", density=0.1)
+    obs, info = env.reset(seed=0)
+    obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+
+    observation  image  64x64 RGB from the robot's camera, refreshed at 10 Hz
+                 state  what the robot feels of its own body (STATE below)
+                 goal   direction (xi / pi, positive to the left) and distance / 40 m
+    action       one joint target per joint, in [-1, 1], at 50 Hz
+    episode      30 s; a box hit or a fall ends it
+
+The reward is a sum of terms, all in WEIGHTS. What they add up to for scripted
+behaviours: python -m explore.reward_table
+"""
+
+import gymnasium as gym
+import mujoco
+import numpy as np
+
+from explore.common import (BOX_GROUP, CAMERA_HZ, CONTROL_HZ, EPISODE_SECONDS, GOAL_DISTANCE,
+                            IMAGE_SIZE, goal_direction)
+from explore.robots import ROBOTS, Body, Camera, build_spec
+from explore.symmetry import Mirror
+from explore.world import POOL_SIZE, BoxField, BoxPool, add_world
+
+PHASES = ("stand", "walk", "dodge")
+GOAL = np.array([GOAL_DISTANCE, 0.0])
+MAX_STEPS = EPISODE_SECONDS * CONTROL_HZ
+STEPS_PER_IMAGE = CONTROL_HZ // CAMERA_HZ
+JOINT_NOISE = 0.1        # rad, at reset: makes episodes differ, and breaks the left-right tie of a symmetric robot
+BOX_FREE_SHARE = 0.2     # of the episodes in the dodge phase, so that walking is not forgotten
+
+# The reward of one step. The unit: a step of walking to the goal at 1 m/s earns 1,
+# so 50 is one metre. Every term but the first and the last is between 0 and its weight.
+WEIGHTS = {
+    # The task. Paid per metre closer to the goal, up to 1 m/s; moving away costs
+    # the same per metre, without limit, so that no back and forth can earn anything.
+    "progress": 1.0,
+    # Staying up. Small: standing for ever must be worth less than walking a metre
+    # or two and then falling, or the robot never risks a step.
+    "alive": 0.15,
+    # How it moves. The three together never exceed `alive`: however badly it
+    # moves, a robot that has not learned anything yet gains nothing by falling.
+    "tilt": -0.05,
+    "jerk": -0.05,
+    "posture": -0.05,
+    # Room for error around the boxes. Never more than `alive`: waiting beside a box
+    # never costs, so running into it to end the episode never pays.
+    "proximity": -0.15,
+    # A box hit or a fall, once: as much as 0.8 m of walking. It outweighs the 0.6 m
+    # that the tallest robot (G1) gains by toppling forwards. Much larger, and standing still wins.
+    "end": -40.0,
+}
+FULL_TILT = 0.5          # the tilt term is full at 30 degrees: sin(30 deg)
+FULL_JERK = 1.0          # ... the jerk term when actions change by this much per step (root mean square)
+FULL_POSTURE = 0.5       # ... the posture term this many rad from the default pose (root mean square)
+MARGIN = 0.7             # m from the robot's centre to a box face where the proximity term starts
+
+# The blocks of `state`, in order. Mirroring keeps, or changes the sign of, each
+# component of a vector: positions and velocities change y, rotations change x and z.
+VECTOR, ROTATION = np.array([1, -1, 1]), np.array([-1, 1, -1])
+# The normaliser divides by the standard deviation of each input, but never by less
+# than this (see SymmetricNormalize). The arm is still for a whole episode, so its
+# spread is unknown for many episodes: it is left almost as it is, in rad.
+STATE_FLOOR = {"gravity_body": 0.1, "velocity_body": 0.1, "angular_velocity_body": 0.1,
+               "joint_position": 0.1, "joint_velocity": 1.0, "last_action": 0.1, "arm_position": 1.0}
+
+VIDEO_SIZE = (480, 640)  # height, width
+
+
+def make_mirror(robot):
+    joints = (robot.mirror_index, robot.mirror_sign)
+    straight = np.arange(3)
+    blocks = [(straight, VECTOR), (straight, VECTOR), (straight, ROTATION), joints, joints, joints,
+              (robot.arm_mirror_index, robot.arm_mirror_sign)]
+    starts = np.cumsum([0] + [len(index) for index, _ in blocks])
+    return Mirror(state_index=np.concatenate([start + index for start, (index, _) in zip(starts, blocks)]).astype(int),
+                  state_sign=np.concatenate([sign for _, sign in blocks]),
+                  action_index=robot.mirror_index, action_sign=robot.mirror_sign)
+
+
+class ExploreEnv(gym.Env):
+    metadata = {"render_modes": ["rgb_array"], "render_fps": CONTROL_HZ}
+
+    def __init__(self, robot="go2", camera="onboard", phase="stand", density=0.0,
+                 hide_boxes=False, render_mode=None):
+        """camera: "onboard" or "chase". hide_boxes: the boxes are there, but the
+        policy's camera does not draw them (a baseline)."""
+        self.robot = ROBOTS[robot]
+        self.hide_boxes = hide_boxes
+        self.render_mode = render_mode
+        spec = build_spec(robot)
+        add_world(spec, POOL_SIZE)
+        self.model = spec.compile()
+        self.data = mujoco.MjData(self.model)
+        self.physics_steps = round(1 / CONTROL_HZ / self.model.opt.timestep)
+        self.body = Body(self.robot, self.model, self.data)
+        self.pool = BoxPool(self.model, self.data)
+        self.camera = Camera(self.robot, self.model, self.data, camera)
+        self.video = None        # created on the first render()
+        self.set_phase(phase, density)
+
+        joints, arm = len(self.robot.joints), len(self.robot.arm_joints)
+        sizes = {"gravity_body": 3, "velocity_body": 3, "angular_velocity_body": 3, "joint_position": joints,
+                 "joint_velocity": joints, "last_action": joints, "arm_position": arm}
+        self.state_floor = np.concatenate([np.full(n, STATE_FLOOR[name]) for name, n in sizes.items()])
+        self.mirror = make_mirror(self.robot)
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (joints,), np.float32)
+        self.observation_space = gym.spaces.Dict({
+            "image": gym.spaces.Box(0, 255, (IMAGE_SIZE, IMAGE_SIZE, 3), np.uint8),
+            "state": gym.spaces.Box(-np.inf, np.inf, (sum(sizes.values()),), np.float32),
+            "goal": gym.spaces.Box(np.array([-1, 0], np.float32), np.array([1, np.inf], np.float32)),
+        })
+
+    def set_phase(self, phase, density=0.0):
+        """From the next reset. density (boxes per m2) only counts in "dodge"."""
+        if phase not in PHASES:
+            raise ValueError(f"phase {phase!r} is not one of {PHASES}")
+        self.next_phase, self.next_density = phase, density
+
+    # -- Gymnasium API -----------------------------------------------------------
+
+    def reset(self, seed=None, options=None):
+        """options={"field_seed": int} puts the robot in that field; without it, the
+        field is drawn, and in the dodge phase 1 episode in 5 has no boxes."""
+        super().reset(seed=seed)
+        self.phase, density = self.next_phase, self.next_density
+        field_seed = int(self.np_random.integers(2 ** 31))
+        box_free = self.np_random.random() < BOX_FREE_SHARE
+        if options and "field_seed" in options:
+            field_seed, box_free = options["field_seed"], False
+        self.body.reset(self.np_random, JOINT_NOISE)
+        boxes = self.phase == "dodge" and not box_free
+        self.pool.set_field(BoxField(field_seed, density) if boxes else None)
+        return self._begin(), {}
+
+    def _begin(self):
+        """Start counting from the robot's present pose. Returns the first observation."""
+        self.pool.update(self.body.position)
+        mujoco.mj_forward(self.model, self.data)
+        self.steps = 0
+        self.last_action = np.zeros(len(self.robot.joints))
+        self.start_distance = self.distance = self._goal_distance()
+        self.lateral_sum = self.heading_sum = 0.0
+        return self._observation()
+
+    def step(self, action):
+        action = np.clip(action, -1.0, 1.0)
+        self._move(action)
+        self.steps += 1
+        hit = self.body.box_hit(self.pool.geom_ids)
+        fall = self.body.fallen()
+        terminated = bool(hit or fall)
+        truncated = not terminated and self.steps >= MAX_STEPS
+
+        terms = self._reward_terms(action, terminated)
+        self.last_action = action
+        observation = self._observation()
+        self.lateral_sum += abs(self.body.position[1])
+        self.heading_sum += abs(observation["goal"][0]) * np.pi
+        info = {f"reward/{name}": value for name, value in terms.items()}
+        if terminated or truncated:
+            info.update(fall=bool(fall), box_hit=bool(hit), survived=truncated, length=self.steps,
+                        gain=self.start_distance - self.distance,
+                        lateral=self.lateral_sum / self.steps, heading_error=self.heading_sum / self.steps)
+        return observation, float(sum(terms.values())), terminated, truncated, info
+
+    def _move(self, action):
+        self.body.apply(action)
+        self.pool.update(self.body.position)
+        mujoco.mj_step(self.model, self.data, self.physics_steps)
+
+    def render(self):
+        """A frame from above and behind the robot, for videos. It always shows the boxes."""
+        if self.video is None:
+            self.video = mujoco.Renderer(self.model, *VIDEO_SIZE)
+            self.view, self.view_options = mujoco.MjvCamera(), mujoco.MjvOption()
+            self.view.distance, self.view.elevation = 3.0, -30.0
+            self.view_options.geomgroup[BOX_GROUP] = 1
+        x, y = self.body.position
+        self.view.lookat[:] = x + 1.0, y, 0.4
+        self.view.azimuth = 0.0  # always looking along +x, towards the goal
+        self.video.update_scene(self.data, self.view, self.view_options)
+        return self.video.render()
+
+    def close(self):
+        self.camera.close()
+        if self.video is not None:
+            self.video.close()
+
+    # -- Observation ---------------------------------------------------------------
+
+    def _observation(self):
+        body = self.body
+        if self.steps % STEPS_PER_IMAGE == 0:
+            self.image = self.camera.image(hide_boxes=self.hide_boxes)
+        x, y = body.position
+        xi = goal_direction(x, y, body.yaw, GOAL)
+        state = np.concatenate([body.gravity_body, body.velocity_body, body.angular_velocity_body,
+                                body.joint_position, body.joint_velocity, self.last_action, body.arm_position])
+        return {"image": self.image.copy(), "state": state.astype(np.float32),
+                "goal": np.array([xi / np.pi, self._goal_distance() / GOAL_DISTANCE], np.float32)}
+
+    def _goal_distance(self):
+        return float(np.linalg.norm(GOAL - self.body.position))
+
+    # -- Reward ----------------------------------------------------------------------
+
+    def _reward_terms(self, action, terminated):
+        """This step's reward, term by term, weights included."""
+        before, self.distance = self.distance, self._goal_distance()
+        speed = (before - self.distance) * CONTROL_HZ      # m/s towards the goal
+        values = {
+            "progress": 0.0 if self.phase == "stand" else min(speed, 1.0),
+            "alive": 1.0,
+            "tilt": min(np.linalg.norm(self.body.gravity_body[:2]) / FULL_TILT, 1.0),
+            "jerk": min(root_mean_square(action - self.last_action) / FULL_JERK, 1.0),
+            "posture": min(root_mean_square(self.body.joint_position) / FULL_POSTURE, 1.0),
+            "proximity": max(1.0 - self.pool.clearance(self.body.position) / MARGIN, 0.0),
+            "end": float(terminated),
+        }
+        return {name: WEIGHTS[name] * value for name, value in values.items()}
+
+
+def root_mean_square(x):
+    return float(np.sqrt(np.mean(np.square(x))))
