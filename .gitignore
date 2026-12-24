@@ -1,0 +1,14 @@
+# robot models (downloaded by setup/setup.sh; the Go2+D1 one has no licence)
+external
+# training outputs and saved policies
+runs/
+pretrained/
+# secrets
+.env*
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+# local tools
+.claude/
+CLAUDE.md

@@ -1,0 +1,11 @@
+mujoco==3.3.6
+stable-baselines3==2.9.2
+gymnasium==1.4.0
+tensorboard==2.21.0
+pytest==9.2.0
+imageio==2.38.1
+imageio-ffmpeg==0.7.0
+numpy
+pillow
+matplotlib
+huggingface_hub
