@@ -10,7 +10,7 @@
     mujoco.mj_step(model, data)
 
 The models come from external/ and are patched in memory when they are loaded:
-- one position actuator (PD control) per joint, one time step for all robots
+- one position actuator (PD control) per joint
 - the left half is made the exact mirror image of the right half. The files
   differ by up to 2 mm and a few % of a link's inertia; without this the
   mirror maps below would only be roughly true
@@ -26,9 +26,11 @@ import mujoco
 import numpy as np
 
 from explore.cameras import Camera, add_onboard_camera  # noqa: F401  (Camera is part of this module's interface)
-from explore.common import BOX_BIT, CONTROL_HZ, EXTERNAL
+from explore.common import BOX_BIT, EXTERNAL
 
-TIME_STEP = 0.005        # s, four physics steps per action. At 0.01 the G1 no longer stands and joints reach 100 rad/s
+# s, whole steps per action. Largest that is safe: the G1 stops standing at 0.005, and
+# MuJoCo asks for contacts (0.02 s) to last more than two steps, which excludes 0.01.
+TIME_STEP = {"go2": 0.005, "g1": 0.004, "go2_d1": 0.005}
 MAX_TILT = 0.8           # rad from upright; beyond it the robot has fallen
 MIRROR = np.array([1.0, -1.0, 1.0])     # the mirror image of a point: y changes sign
 
@@ -145,7 +147,7 @@ def build_spec(name) -> mujoco.MjSpec:
         for actuator in spec.actuators:
             for part, (kp, kd) in G1_GAINS.items():
                 if part in actuator.name:
-                    actuator.set_to_position(kp=kp, kv=kd)
+                    actuator.gainprm[0], actuator.biasprm[1:3] = kp, [-kp, -kd]
     else:
         _patch_quadruped(spec, robot)
 
@@ -154,7 +156,7 @@ def build_spec(name) -> mujoco.MjSpec:
             geom.group = 3              # one G1 geom sits in BOX_GROUP
             geom.contype |= BOX_BIT
 
-    spec.option.timestep = TIME_STEP
+    spec.option.timestep = TIME_STEP[name]
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.iterations, spec.option.ls_iterations = 20, 20
     _add_scene(spec)
@@ -251,9 +253,11 @@ def _patch_quadruped(spec, robot):
 def _add_scene(spec):
     """Floor, light and sky. All of it is its own mirror image in the plane y = 0."""
     spec.visual.global_.offwidth = spec.visual.global_.offheight = 1024
+    spec.stat.extent = 1.0              # m: the unit of the near and far drawing limits
     spec.visual.headlight.ambient = [0.35, 0.35, 0.35]
     spec.visual.headlight.diffuse = [0.3, 0.3, 0.3]
     spec.visual.headlight.specular = [0, 0, 0]
+    spec.visual.rgba.haze = [0.8, 0.88, 0.95, 1]     # the horizon, as the sky just above it
     for old in [spec.material("groundplane"), *spec.textures]:     # the G1 scene's own floor and sky
         if old is not None:
             spec.delete(old)
@@ -263,10 +267,10 @@ def _add_scene(spec):
                      rgb1=[0.42, 0.44, 0.46], rgb2=[0.5, 0.52, 0.54], width=256, height=256)
     textures = [""] * mujoco.mjtTextureRole.mjNTEXROLE
     textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "tiles"
-    spec.add_material(name="tiles", textures=textures, texuniform=True, texrepeat=[0.5, 0.5])  # 1 m tiles
+    spec.add_material(name="tiles", textures=textures, texuniform=True, texrepeat=[0.5, 0.5])  # 2 m tiles
     floor = spec.geom("floor") or spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE)
     floor.size, floor.material = [0, 0, 0.05], "tiles"
-    floor.pos = [0, 0.5, 0]             # a row of tiles is centred on y = 0
+    floor.pos = [0, 1, 0]               # a row of tiles is centred on y = 0
     # Straight down and without shadows: the same picture whichever way the robot turns.
     spec.worldbody.add_light(pos=[0, 0, 10], dir=[0, 0, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
                              diffuse=[0.5, 0.5, 0.5], specular=[0, 0, 0], castshadow=False)
@@ -297,9 +301,9 @@ class Body:
         self.joint_qvel = np.array([model.joint(name).dofadr[0] for name in robot.joints])
         self.arm_qpos = np.array([model.joint(name).qposadr[0] for name in robot.arm_joints], dtype=int)
         self.arm_range = np.array([model.joint(name).range for name in robot.arm_joints]).reshape(-1, 2)
-        self.leg_ctrl = np.array([model.actuator(name).id for name in robot.joints])
+        self.joint_ctrl = np.array([model.actuator(name).id for name in robot.joints])
         self.arm_ctrl = np.array([model.actuator(name).id for name in robot.arm_joints], dtype=int)
-        self.target_low, self.target_high = model.actuator_ctrlrange[self.leg_ctrl].T
+        self.target_low, self.target_high = model.actuator_ctrlrange[self.joint_ctrl].T
         self.home = model.key("home").id
 
         base = model.body(robot.base).id
@@ -343,7 +347,7 @@ class Body:
     def apply(self, action) -> None:
         """Turn an action in [-1, 1] into joint targets. The arm keeps its own."""
         target = self.robot.default_pose + self.robot.action_scale * np.clip(action, -1.0, 1.0)
-        self.data.ctrl[self.leg_ctrl] = np.clip(target, self.target_low, self.target_high)
+        self.data.ctrl[self.joint_ctrl] = np.clip(target, self.target_low, self.target_high)
 
     # -- Contacts --
 
