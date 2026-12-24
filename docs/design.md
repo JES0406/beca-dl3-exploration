@@ -25,7 +25,7 @@ Frames: x forward, y left, z up. SI units, radians.
 | `explore/env.py`, `reward_table.py` | task | the Gymnasium environment: observation, reward, phases; what scripted behaviours earn |
 | `explore/symmetry.py` | task | the left-right mirror, and networks that respect it |
 | `explore/buffer.py`, `runs.py`, `callbacks.py`, `train.py` | tooling | training |
-| `explore/evaluate.py`, `evidence.py`, `upload.py`, `status.py` | tooling | measuring, videos, upload, status |
+| `explore/evaluate.py`, `evidence.py`, `upload.py`, `status.py`, `bench_train.py` | tooling | measuring, videos, upload, status, training speed |
 
 A file is edited only by its owner. A change to this contract is made here first.
 
@@ -114,6 +114,8 @@ class ExploreEnv(gym.Env):
     observation_space: Dict(image: (64, 64, 3) uint8, state: (n,) float32, goal: (2,) float32)
     action_space: Box(-1, 1, (len(robot.joints),))
     mirror: symmetry.Mirror
+    pool: world.BoxPool           # pool.field is None in an episode without boxes
+    body: robots.Body             # body.position: where the robot is
     state_floor: np.ndarray       # smallest standard deviation the normaliser divides by, per input
 ```
 

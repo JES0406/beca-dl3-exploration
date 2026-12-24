@@ -19,6 +19,17 @@ a chase camera behind and above.
 The Go2+D1 model has no licence upstream, so it is downloaded and patched on your
 machine and never redistributed here.
 
+## Use
+
+```bash
+python -m explore.train ppo --robot go2 --camera onboard --name trial   # 10 minutes at most without --approved
+python -m explore.status                                                # how are the runs doing?
+python -m explore.evidence runs/trial/final                             # videos, paths, curves
+python -m explore.bench_train --robot go2 --side-by-side 1 2 4          # training speed of this machine
+```
+
+Without a screen set `MUJOCO_GL=egl`; under WSL2 put `setup/wsl_gl.sh` in front.
+
 ## Read in this order
 
 `docs/design.md` says what each file does and how the parts fit together.
