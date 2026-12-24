@@ -19,7 +19,7 @@ GOAL_DISTANCE = 40.0     # m straight ahead of the start: out of reach in one ep
 
 BOX_HEIGHT = 1.2         # m: too tall to step over
 BOX_HALF_WIDTH = (0.15, 0.25)
-BOX_SPACING = 1.25       # m between centres: gaps of at least 0.75 m
+BOX_SPACING = 1.25       # m between centres: gaps of at least 0.75 m side to side, 0.54 m corner to corner
 FREE_RADIUS = 1.5        # m around the start without box centres
 FULL_DENSITY = 0.17      # boxes per m2
 BOX_BIT = 2              # collision bit: boxes touch robots and nothing else
