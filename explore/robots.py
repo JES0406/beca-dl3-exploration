@@ -28,22 +28,19 @@ import numpy as np
 from explore.cameras import Camera, add_onboard_camera  # noqa: F401  (Camera is part of this module's interface)
 from explore.common import BOX_BIT, EXTERNAL
 
-# s, whole steps per action. Largest that is safe: the G1 stops standing at 0.005, and
-# MuJoCo asks for contacts (0.02 s) to last more than two steps, which excludes 0.01.
+# s, whole steps per action. The G1's is the one its file is tuned for, and the one it has
+# learned to walk with. The quadrupeds are calm at 0.01 too, but MuJoCo asks for contacts
+# (0.02 s) to last more than two steps.
 TIME_STEP = {"go2": 0.005, "g1": 0.004, "go2_d1": 0.005}
+ACTION_SCALE = 0.5       # rad of joint target per unit of action, every joint
 MAX_TILT = 0.8           # rad from upright; beyond it the robot has fallen
 MIRROR = np.array([1.0, -1.0, 1.0])     # the mirror image of a point: y changes sign
 
-# Quadruped legs: PD gains, and the torque limits of the real motors.
+# Quadruped legs: PD gains and the torque limits of the real motors. The G1 keeps the gains
+# of its file (75; ankles and wrists 20), which it has learned to walk with.
 LEG_KP, LEG_KD = 50.0, 2.0
 LEG_TORQUE = {"hip": 23.7, "thigh": 23.7, "calf": 45.4}
 TRUNK_HALF_WIDTH = 0.095  # m. The files' trunk box is 0.047, half of what you see, and boxes would sink into it
-
-# The G1's (kp, kd) by joint. Standing still is balancing a pendulum: the joints
-# must push back harder than gravity tips, which takes this much stiffness from
-# the ankles up. With the file's 75 (ankles 20) the default pose falls in 1.5 s.
-# The arms keep the file's gains.
-G1_GAINS = {"hip": (250, 6), "knee": (300, 8), "ankle": (400, 8), "waist": (250, 6)}
 
 # D1 arm: it is a load, not something the policy moves, so its servos are made
 # strong enough to hold any pose while the legs shake it. (With the real 4.9 Nm
@@ -79,12 +76,12 @@ def _twin(name):
     return name
 
 
-def _robot(name, joints, default_pose, action_scale, base, fall_height, turns_sideways, arm_joints=(), arm_turns_sideways=()):
+def _robot(name, joints, default_pose, base, fall_height, turns_sideways, arm_joints=(), arm_turns_sideways=()):
     """turns_sideways: words in the names of the joints that turn about x or z (roll
     and yaw). Those change sign in the mirror; joints about y (pitch) do not."""
     return Robot(
         name=name, joints=joints, default_pose=np.array(default_pose, dtype=float),
-        action_scale=np.array(action_scale, dtype=float),
+        action_scale=np.full(len(joints), ACTION_SCALE),
         arm_joints=arm_joints, base=base, fall_height=fall_height,
         mirror_index=np.array([joints.index(_twin(joint)) for joint in joints]),
         mirror_sign=np.array([-1.0 if any(word in joint for word in turns_sideways) else 1.0 for joint in joints]),
@@ -104,14 +101,11 @@ _G1_JOINTS = tuple(
 # Unitree's own standing pose for the G1 (unitree_rl_lab, FixStand).
 _G1_STAND = (-0.1, 0, 0, 0.3, -0.2, 0) * 2 + (0, 0, 0) + (0, 0.25, 0, 0.97, 0.15, 0, 0) + (0, -0.25, 0, 0.97, -0.15, 0, 0)
 
-# The joints that make a step get twice the reach of the rest.
-_G1_SCALE = [0.5 if "hip_pitch" in joint or "knee" in joint else 0.25 for joint in _G1_JOINTS]
-
 ROBOTS = {
-    "go2": _robot("go2", _LEG_JOINTS, _CROUCH, [0.5] * 12, "base", 0.15, ("hip",)),
-    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, _G1_SCALE, "pelvis", 0.45, ("roll", "yaw")),
+    "go2": _robot("go2", _LEG_JOINTS, _CROUCH, "base", 0.15, ("hip",)),
+    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, "pelvis", 0.45, ("roll", "yaw")),
     # The gripper is rigid: it is no use here, and its light, stiff fingers need a small time step.
-    "go2_d1": _robot("go2_d1", _LEG_JOINTS, _CROUCH, [0.5] * 12, "base_link", 0.15, ("hip",),
+    "go2_d1": _robot("go2_d1", _LEG_JOINTS, _CROUCH, "base_link", 0.15, ("hip",),
                      arm_joints=tuple(f"d1_Joint{i}" for i in range(1, 7)),
                      arm_turns_sideways=("d1_Joint1", "d1_Joint4", "d1_Joint6")),
 }
@@ -144,10 +138,6 @@ def build_spec(name) -> mujoco.MjSpec:
     if name == "g1":
         # The one foot capsule that is not the mirror image of its twin (1 mm).
         spec.geom("left_foot1_collision").fromto = [0.1, -0.026, -0.025, 0.05, -0.026, -0.025]
-        for actuator in spec.actuators:
-            for part, (kp, kd) in G1_GAINS.items():
-                if part in actuator.name:
-                    actuator.gainprm[0], actuator.biasprm[1:3] = kp, [-kp, -kd]
     else:
         _patch_quadruped(spec, robot)
 

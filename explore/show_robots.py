@@ -5,7 +5,7 @@
     cameras.png            what each robot sees with each camera, as the policy gets it and sharp
     arm_poses.png          eight random poses of the arm
     <robot>_fall.mp4       the robot is pushed over; the verdict of Body is written on the frame
-    <robot>_hit.mp4        a box slides into the robot, which stands still
+    <robot>_hit.mp4        a box slides into the robot, which holds its default pose
     verdicts.png           the frame of the verdict from each of those clips
 """
 
@@ -43,7 +43,7 @@ def load(name):
     return model, data, Body(ROBOTS[name], model, data), BoxPool(model, data)
 
 
-def stand(model, data, body, seconds):
+def hold(model, data, body, seconds):
     for _ in range(round(seconds * CONTROL_HZ)):
         body.apply(np.zeros(len(body.robot.joints)))
         mujoco.mj_step(model, data, round(1 / CONTROL_HZ / model.opt.timestep))
@@ -55,7 +55,7 @@ def camera_sheet():
         model, data, body, pool = load(name)
         body.reset(np.random.default_rng(2), 0.0)
         pool.set_field(BoxField(FIELD_SEED, FULL_DENSITY))
-        stand(model, data, body, 0.5)
+        hold(model, data, body, 0.2)       # without a policy the G1 topples after 1 s
         row = []
         for setup in ("onboard", "chase"):
             for size in (IMAGE_SIZE, SHARP):
@@ -120,7 +120,7 @@ def clip(name, kind):
     if kind == "hit":
         box = pool.geoms[0]
         model.geom_rgba[box, 3] = 1
-        data.mocap_pos[pool.mocap[0]] = [1.6, 0, model.geom_size[box, 2]]
+        data.mocap_pos[pool.mocap[0]] = [1.0, 0, model.geom_size[box, 2]]
     renderer = mujoco.Renderer(model, 480, 640)
     camera = watcher(1.8, 100, -10, 0.7) if name == "g1" else watcher(1.2, 100, -10, 0.4)
     camera.lookat[0] = 0.2
@@ -130,9 +130,9 @@ def clip(name, kind):
     while i < end:
         if kind == "hit" and not verdict:
             data.mocap_pos[pool.mocap[0], 0] -= BOX_SPEED / CONTROL_HZ
-        elif kind == "fall" and 0.5 <= i / CONTROL_HZ < 0.7:
+        elif kind == "fall" and 0.2 <= i / CONTROL_HZ < 0.4:
             data.qvel[1] += 0.3 if name != "g1" else 0.1     # shoved to its left
-        stand(model, data, body, 1 / CONTROL_HZ)
+        hold(model, data, body, 1 / CONTROL_HZ)
         if not verdict:
             verdict = verdict_of(body, pool.geom_ids)
             if verdict:

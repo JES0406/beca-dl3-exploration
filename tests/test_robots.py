@@ -70,9 +70,13 @@ def test_layout(world):
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_stands_ten_seconds(world, seed):
+def test_quadrupeds_stand_ten_seconds(world, seed):
+    """The G1 cannot: with the soft joints that let it learn to walk, it topples after
+    about 1.0 s without control. Standing is what the first training phase teaches."""
     reset(world, seed, joint_noise=0.05 * (seed > 0))
     body = world[2]
+    if body.robot.name == "g1":
+        pytest.skip("the G1 only stands with a policy")
     for _ in range(10 * CONTROL_HZ):
         step(world, zero(world))
         assert not body.fallen()
@@ -81,13 +85,14 @@ def test_stands_ten_seconds(world, seed):
     assert np.abs(world[1].qvel).max() < 0.05
 
 
-def test_random_actions_do_not_blow_up(world):
+@pytest.mark.parametrize("deviation", [0.37, 1.0])
+def test_random_actions_do_not_blow_up(world, deviation):
     model, data, body, _ = world
     rng = np.random.default_rng(0)
     for seed in range(20):
         reset(world, seed, 0.05)
         for _ in range(100):
-            step(world, rng.uniform(-1, 1, len(zero(world))))
+            step(world, rng.normal(0, deviation, len(zero(world))))
             assert np.abs(data.qvel).max() < 40
             if body.fallen():
                 break
