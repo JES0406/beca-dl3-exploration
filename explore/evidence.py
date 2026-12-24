@@ -118,7 +118,7 @@ def draw_paths(episodes, density, title, path):
     """On top all paths together, to see a favourite side; below, each over its own boxes, best first."""
     episodes = sorted(episodes, key=lambda episode: -episode["gain"])
     paths = [np.array(episode["path"]) for episode in episodes]
-    right = max(5.0, max(p[:, 0].max() for p in paths) + 1.5)
+    right = max(12.0, max(p[:, 0].max() for p in paths) + 1.5)
     left = min(-1.5, min(p[:, 0].min() for p in paths) - 0.5)
     side = max(2.5, max(np.abs(p[:, 1]).max() for p in paths) + 0.5)
     columns = 5
@@ -154,7 +154,7 @@ def draw_paths(episodes, density, title, path):
             centres, halves = BoxField(episode["seed"], density).near(((left + right) / 2, 0), np.hypot(right - left, 2 * side) / 2 + 1)
             axes.add_collection(PatchCollection([Rectangle(c - h, 2 * h, 2 * h) for c, h in zip(centres, halves)], color=SOFT, lw=0))
         axes.plot(p[:, 0], p[:, 1], color=color, lw=1.6)
-        axes.plot(*p[-1], marker, color=color, ms=7, mec="white", mew=0.8)
+        axes.plot(*p[-1], marker, color=color, ms=5, mec="white", mew=0.5)     # small: the box it hit must show
         # episodes are sorted from the best: `place` counts from the worst, as in summarise()
         name = "worst: " if place == 1 else "median: " if place == len(episodes) // 2 + 1 else ""
         axes.set_title(f"{name}{episode['gain']:.1f} m", fontsize=9, fontweight="bold" if name else "normal", pad=2)
@@ -207,7 +207,7 @@ def draw_curves(curves, history, title, path):
             if end - step > 0.06 * last:      # too narrow for its name otherwise
                 axes.annotate(phase, ((step + end) / 2, 1.01), xycoords=("data", "axes fraction"), ha="center", va="bottom", color=INK)
         if len(lines) > 1:
-            axes.legend(loc="center right", frameon=True, framealpha=0.9, edgecolor="none")
+            axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.03), ncols=len(lines), frameon=False)
     for axes in grid[-1]:
         axes.set_xlabel("million steps")
     figure.suptitle(title, fontsize=13)
