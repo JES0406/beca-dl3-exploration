@@ -114,14 +114,14 @@ def test_pull(run, tmp_path, monkeypatch):
 
 
 HEALTHY = dict(pid=os.getpid(), steps=2_000_000, hours=5.0, hours_total=24.0, phase="walk", density=0.0, episodes=50,
-               success=0.9, fall=0.05, hit=0.0, gain=14.0, length=1400.0, reward=600.0, saturated=0.01, steps_per_second=110.0)
+               success=0.9, fall=0.05, hit=0.0, gain=14.0, speed=0.5, length=1400.0, reward=600.0, saturated=0.01, steps_per_second=110.0)
 
 
 @pytest.mark.parametrize("change, warning", [
     ({}, None),
-    ({"gain": 0.4}, "standing still"),
-    ({"gain": 0.4, "phase": "stand"}, None),            # standing is the task there
-    ({"gain": 0.4, "length": 60.0}, None),              # it falls: something else
+    ({"speed": 0.01}, "standing still"),
+    ({"speed": 0.01, "phase": "stand"}, None),            # standing is the task there
+    ({"speed": 0.01, "length": 60.0}, None),              # it falls: something else
     ({"saturated": 0.3}, "at their limit"),
     ({"time": time.time() - 1200}, "nothing new for 20 minutes"),
     ({"pid": 2**22 + 1}, "not running"),                # above the highest process number

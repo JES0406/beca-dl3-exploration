@@ -49,7 +49,8 @@ SETTINGS = {
         batch_size=512,          # 16 minibatches per pass: large enough for a steady gradient from neighbouring steps
         n_epochs=5,              # data is scarce with one robot; the adaptive rate keeps 5 passes from going too far
         learning_rate=3e-4,      # only the start: AdaptiveLearningRate takes over
-        gamma=0.99,              # looks about 100 steps = 2 s ahead: a few steps of the gait, 1 to 2 m of boxes
+        gamma=0.995,             # looks about 200 steps = 4 s ahead: at 0.99, running into a box at 1 m/s pays more
+                                 # than going round it at half the speed
         gae_lambda=0.95,         # usual value for walking robots
         clip_range=0.2,          # usual value
         ent_coef=0.0,            # actions are clipped to [-1, 1]: a bonus for noise makes it grow past the limits for free
@@ -65,11 +66,11 @@ SETTINGS = {
         learning_starts=REFILL,  # random steps first, so that the first updates see more than one fall
         batch_size=256,          # usual value
         learning_rate=3e-4,      # usual value; SAC has no KL to adapt it to
-        gamma=0.99,              # as PPO, so that both want the same thing
+        gamma=0.995,             # as PPO, so that both want the same thing
         tau=0.005,               # usual value
         train_freq=1,            # learn after every step ...
         gradient_steps=1,        # ... once: the usual ratio of SAC
-        ent_coef="auto_0.1",     # found automatically, but from 0.1 instead of 1: rewards per step are well below 1
+        ent_coef="auto_0.1",     # found automatically, but from 0.1 instead of 1: a step's reward is 1.15 at most
         policy_kwargs=dict(net_arch=[256, 256]),
     ),
 }

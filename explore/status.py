@@ -15,11 +15,12 @@ import os
 import time
 from datetime import datetime
 
-from explore.common import CONTROL_HZ, EPISODE_SECONDS
+from explore.common import CONTROL_HZ
 from explore.runs import RUNS
 
 SILENT = 10 * 60         # s without news
-STILL = 2.0              # m: a robot that lasts and gains less than this is standing
+STILL = 0.1              # m/s towards the goal: slower than this is standing, if ...
+LASTING = 5.0            # ... episodes last this many seconds (a robot that falls at once has another problem)
 SATURATED = 0.1          # share of joints at their limit: these get no more signal from the reward
 FEW = 10                 # episodes: too few to judge
 
@@ -47,13 +48,11 @@ def warnings(p, running, finished, now):
         found.append(f"nothing new for {(now - p['time']) / 60:.0f} minutes")
     broken = [key for key, value in p.items() if value is None]
     if broken:
-        found.append(f"not a number: {', '.join(broken)}. Stop it")
-    if p.get("saturated") is not None and p["saturated"] > SATURATED:
+        return found + [f"not a number: {', '.join(broken)}. Stop it"]
+    if p.get("saturated", 0) > SATURATED:
         found.append(f"{p['saturated']:.0%} of the actions are at their limit")
-    # Episodes that last, of a robot that goes nowhere: it stands or sits.
-    if p["phase"] != "stand" and p["episodes"] >= FEW and (p["length"] or 0) > 0.5 * EPISODE_SECONDS * CONTROL_HZ \
-            and p["gain"] is not None and p["gain"] < STILL:
-        found.append(f"standing still: episodes last, but gain only {p['gain']:.1f} m")
+    if p["phase"] != "stand" and p["episodes"] >= FEW and p["length"] >= LASTING * CONTROL_HZ and p["speed"] < STILL:
+        found.append(f"standing still: episodes last {p['length'] / CONTROL_HZ:.0f} s, at {p['speed']:.2f} m/s towards the goal")
     return found
 
 
@@ -74,8 +73,8 @@ def lines(run, now):
             f"   {p['steps'] / 1e6:.2f} M steps, {show('steps_per_second', '{:.0f}')} steps/s, "
             f"{p['hours']:.1f} h done, {left:.1f} h left",
             f"   last {p['episodes']} episodes: success {show('success')}, fall {show('fall')}, hit {show('hit')}, "
-            f"gain {show('gain', '{:.1f}')} m, length {show('length', '{:.0f}')} steps, "
-            f"reward {show('reward', '{:.0f}')}, saturated {show('saturated')}"]
+            f"gain {show('gain', '{:.1f}')} m at {show('speed', '{:.2f}')} m/s, "
+            f"length {show('length', '{:.0f}')} steps, reward {show('reward', '{:.0f}')}, saturated {show('saturated')}"]
     bundles = sorted((run / "evidence").glob("*/summary.json"), key=lambda path: path.stat().st_mtime)
     if bundles:
         made = datetime.fromtimestamp(bundles[-1].stat().st_mtime)

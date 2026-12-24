@@ -18,7 +18,7 @@ import numpy as np
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.utils import ConstantSchedule
 
-from explore.common import FULL_DENSITY, REPO
+from explore.common import CONTROL_HZ, FULL_DENSITY, REPO
 from explore.runs import save, write_json
 
 PHASES = ("stand", "walk", "dodge")
@@ -196,8 +196,10 @@ class Progress(BaseCallback):
         if curriculum.episodes:
             self.latest.update(success=curriculum.success_rate(), fall=curriculum.rate("fall"), hit=curriculum.rate("box_hit"),
                                gain=curriculum.rate("gain"), length=curriculum.rate("length"),
-                               survived=curriculum.rate("survived"))
-            for key in ("success", "fall", "hit", "gain", "length", "survived"):
+                               survived=curriculum.rate("survived"),
+                               # m/s towards the goal: falls to 0 at once when a robot learns to stand and wait
+                               speed=curriculum.rate("gain") / curriculum.rate("length") * CONTROL_HZ)
+            for key in ("success", "fall", "hit", "gain", "length", "survived", "speed"):
                 self.logger.record(f"episodes/{key}", self.latest[key])
         self.logger.record("curriculum/phase", PHASES.index(curriculum.phase))
         self.logger.record("curriculum/density", curriculum.density)
