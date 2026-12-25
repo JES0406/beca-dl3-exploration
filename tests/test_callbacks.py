@@ -21,7 +21,7 @@ class Training:
         curriculum._on_training_start()
 
     def episodes(self, count, next_field="a field", **info):
-        info = {"survived": True, "fall": False, "box_hit": False, "gain": 0.0, "length": 1500, **info}
+        info = {"survived": True, "fall": False, "box_hit": False, "gain": 0.0, "length": 1500, "stepping": 1.0, **info}
         for _ in range(count):
             self.field = next_field
             self.curriculum.num_timesteps += 1500

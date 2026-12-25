@@ -53,31 +53,38 @@ class Puppet(ExploreEnv):
         self.camera.close()
         self.camera = NoCamera()
 
-    def play(self, script, worst_style=False):
-        """Run one episode. worst_style: tilted, shaking and out of posture so much that
-        the three penalties are full. Returns every step's terms, and the last info."""
+    def play(self, script, style="plain"):
+        """Run one episode. Returns every step's terms, and the last info. Styles:
+        plain    slides, with all feet on the floor. For the gait term that is as bad as hopping
+        steps    the feet are where the step clock wants them
+        worst    in the air, tilted, shaking and out of posture so much that those penalties are full"""
         self.reset(seed=0)
         if self.phase == "dodge":
             self.pool.set_field(BoxRow())
-        self.script, self.worst_style = script, worst_style
+        self.script, self.style = script, style
         self.home = self.model.key("home").qpos.copy()
         self.home[self.body.arm_qpos] = self.body.arm_position      # this episode's arm pose
         self.data.qpos[:] = self.home
         self._begin()
         steps, done = [], False
         while not done:
-            shake = (-1.0) ** self.steps if worst_style else 0.0
+            shake = (-1.0) ** self.steps if style == "worst" else 0.0
             _, _, terminated, truncated, info = self.step(np.full(self.action_space.shape, shake))
             steps.append([info[f"reward/{name}"] for name in WEIGHTS])
             done = terminated or truncated
         return np.array(steps), info
+
+    def _feet_down(self):
+        if self.style == "steps":
+            return (self.clock + self.robot.foot_offsets) % 1.0 >= 0.5
+        return super()._feet_down()
 
     def _move(self, action):
         pose = {"x": 0.0, "y": 0.0, "pitch": 0.0, **self.script((self.steps + 1) / CONTROL_HZ)}
         x, y, pitch = pose["x"], pose["y"], pose["pitch"]
         height, qpos = self.home[2], self.data.qpos
         qpos[:] = self.home
-        if self.worst_style:
+        if self.style == "worst":
             pitch = 0.55                    # rad: past FULL_TILT, not yet a fall
             height += 0.4                   # in the air, so that no knee touches the floor
             bends = self.robot.mirror_sign > 0   # the pitch joints: the robot gets no wider
@@ -126,34 +133,37 @@ def beside_box_then_hit(t):
 
 TOUCHING = BOX_HALF_WIDTH[1] + 0.35     # m from the box's centre
 STILL = go(0.0)
-ANYWHERE = {                            # name: (script, worst style)
-    "stand still": (STILL, False),
-    "stand still, worst style": (STILL, True),
-    "fall at once": (then_fall(STILL, 0), False),
-    "dive forwards at 1 m/s": (then_fall(go(1.0), 0), False),
-    "stand 2 s, fall": (then_fall(STILL, 2), False),
-    "rock back and forth": (rock, False),
-    "backwards 0.3 m/s": (go(-0.3), False),
+ANYWHERE = {                            # name: (script, style)
+    "stand still": (STILL, "plain"),
+    "stand still, worst style": (STILL, "worst"),
+    "fall at once": (then_fall(STILL, 0), "plain"),
+    "dive forwards at 1 m/s": (then_fall(go(1.0), 0), "plain"),
+    "stand 2 s, fall": (then_fall(STILL, 2), "plain"),
+    "rock back and forth": (rock, "plain"),
+    "backwards 0.3 m/s": (go(-0.3), "plain"),
 }
 NO_BOXES = {
-    "forwards 0.3 m/s": (go(0.3), False),
-    "forwards 1.0 m/s": (go(1.0), False),
-    "forwards 0.3 m/s, worst style": (go(0.3), True),
-    "forwards 0.3 m/s 2 s, fall": (then_fall(go(0.3), 2), False),
-    "forwards 0.3 m/s 5 s, fall": (then_fall(go(0.3), 5), False),
-    "forwards 1.0 m/s 2 s, fall": (then_fall(go(1.0), 2), False),
+    "forwards 0.3 m/s": (go(0.3), "plain"),
+    "forwards 1.0 m/s": (go(1.0), "plain"),
+    "forwards 0.3 m/s, stepping": (go(0.3), "steps"),
+    "forwards 1.0 m/s, stepping": (go(1.0), "steps"),
+    "forwards 0.3 m/s, worst style": (go(0.3), "worst"),
+    "forwards 0.3 m/s 2 s, fall": (then_fall(go(0.3), 2), "plain"),
+    "forwards 0.3 m/s 5 s, fall": (then_fall(go(0.3), 5), "plain"),
+    "forwards 1.0 m/s 2 s, fall": (then_fall(go(1.0), 2), "plain"),
 }
 BOXES = {
-    "into a box at 0.3 m/s": (go(0.3), False),
-    "into a box at 1.0 m/s": (go(1.0), False),
-    "dodge at 0.3 m/s, safe distance": (weave(0.3, 1.0), False),
-    "dodge at 0.5 m/s, safe distance": (weave(0.5, 1.0), False),
-    "dodge at 1.0 m/s, safe distance": (weave(1.0, 1.0), False),
-    "dodge at 1.0 m/s, closely": (weave(1.0, TOUCHING), False),
-    "wait beside a box": (beside_box, False),
-    "wait beside a box, worst style": (beside_box, True),
-    "hit the box beside it": (beside_box_then_hit, False),
-    "hit the box beside it, worst style": (beside_box_then_hit, True),
+    "into a box at 0.3 m/s": (go(0.3), "plain"),
+    "into a box at 1.0 m/s": (go(1.0), "plain"),
+    "dodge at 0.3 m/s, safe distance": (weave(0.3, 1.0), "plain"),
+    "dodge at 0.5 m/s, safe distance": (weave(0.5, 1.0), "plain"),
+    "dodge at 1.0 m/s, safe distance": (weave(1.0, 1.0), "plain"),
+    "dodge at 1.0 m/s, stepping": (weave(1.0, 1.0), "steps"),
+    "dodge at 1.0 m/s, closely": (weave(1.0, TOUCHING), "plain"),
+    "wait beside a box": (beside_box, "plain"),
+    "wait beside a box, worst style": (beside_box, "worst"),
+    "hit the box beside it": (beside_box_then_hit, "plain"),
+    "hit the box beside it, worst style": (beside_box_then_hit, "worst"),
 }
 SCRIPTS = {"stand": {**ANYWHERE, **NO_BOXES}, "walk": {**ANYWHERE, **NO_BOXES}, "dodge": {**ANYWHERE, **BOXES}}
 
@@ -167,11 +177,14 @@ MUST_HOLD = {
     "stand": ENDING_NEVER_PAYS + [("stand still", "forwards 1.0 m/s 2 s, fall", GAMMAS)],
     "walk": ENDING_NEVER_PAYS + NO_TRICKS + [
         ("forwards 0.3 m/s", "stand still", GAMMAS), ("forwards 1.0 m/s", "forwards 0.3 m/s", GAMMAS),
+        ("forwards 0.3 m/s, stepping", "forwards 0.3 m/s", GAMMAS),
+        ("forwards 1.0 m/s, stepping", "forwards 1.0 m/s", GAMMAS),
         ("forwards 0.3 m/s, worst style", "stand still", GAMMAS),
         ("forwards 0.3 m/s 5 s, fall", "stand still", DISCOUNTED),
         ("forwards 1.0 m/s 2 s, fall", "stand still", DISCOUNTED)],
     "dodge": ENDING_NEVER_PAYS + NO_TRICKS + [
         ("dodge at 0.3 m/s, safe distance", "stand still", GAMMAS),
+        ("dodge at 1.0 m/s, stepping", "dodge at 1.0 m/s, safe distance", GAMMAS),
         ("dodge at 1.0 m/s, safe distance", "into a box at 1.0 m/s", GAMMAS),
         ("dodge at 1.0 m/s, safe distance", "dodge at 1.0 m/s, closely", GAMMAS),
         ("wait beside a box", "hit the box beside it", GAMMAS),
@@ -192,8 +205,8 @@ def measure(robot, phase):
     """name -> (totals, sum of each term, seconds, m gained, how it ended)."""
     env = Puppet(robot, phase)
     rows = {}
-    for name, (script, worst_style) in SCRIPTS[phase].items():
-        steps, info = env.play(script, worst_style)
+    for name, (script, style) in SCRIPTS[phase].items():
+        steps, info = env.play(script, style)
         end = "fall" if info["fall"] else "hit" if info["box_hit"] else ""
         rows[name] = totals(steps), steps.sum(axis=0), len(steps) / CONTROL_HZ, info["gain"], end
     env.close()

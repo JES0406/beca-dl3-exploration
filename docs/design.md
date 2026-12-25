@@ -75,6 +75,8 @@ class Robot:
     mirror_index: np.ndarray       # joint i of the mirrored robot is joint mirror_index[i] ...
     mirror_sign: np.ndarray        # ... times mirror_sign[i]
     arm_mirror_index: np.ndarray; arm_mirror_sign: np.ndarray
+    step_seconds: float            # one full cycle of the step clock
+    foot_offsets: np.ndarray       # where in the cycle each foot starts its swing
 
 ROBOTS: dict[str, Robot]
 
@@ -121,10 +123,14 @@ class ExploreEnv(gym.Env):
 
 `goal` = (xi / pi, distance / GOAL_DISTANCE), xi from `common.goal_direction`. It is
 never normalised. `state` is: gravity_body, velocity_body, angular_velocity_body,
-joint_position, joint_velocity, last action, arm_position.
+joint_position, joint_velocity, last action, arm_position, step clock (cosine, sine).
+
+The step clock turns once per `Robot.step_seconds` and starts anywhere. The mirror moves it by
+half a cycle, so a symmetric policy can step left, right; without it, it can only hop. The
+`gait` reward pays less for metres made with the feet against the clock.
 
 `info` at the end of an episode: `fall`, `box_hit` (bools), `gain` (m closer to the
-goal), `lateral` (mean |y|), `heading_error` (mean |xi|), `length` (steps),
+goal), `lateral` (mean |y|), `heading_error` (mean |xi|), `stepping` (share of feet that follow the clock), `length` (steps),
 `survived` (reached the time limit). Every step: `reward/<term>` for each term.
 
 `reset(seed=s)` fixes everything: field, joint offsets, arm pose.

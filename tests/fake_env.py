@@ -58,7 +58,7 @@ class FakeEnv(gym.Env):
         truncated = self.t >= LENGTH and not fall
         info = {"reward/progress": gain}
         if fall or truncated:
-            info.update(fall=fall, box_hit=False, gain=float(self.body.position[0]), lateral=0.0, heading_error=0.0, length=self.t,
+            info.update(fall=fall, box_hit=False, gain=float(self.body.position[0]), lateral=0.0, heading_error=0.0, stepping=1.0, length=self.t,
                         survived=truncated)
         return self.observe(), gain, fall, truncated, info
 

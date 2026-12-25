@@ -9,7 +9,7 @@ from explore.env import MAX_STEPS, STEPS_PER_IMAGE, WEIGHTS, ExploreEnv
 from explore.robots import ROBOTS
 from explore.world import BoxField
 
-ENDING = {"fall", "box_hit", "gain", "lateral", "heading_error", "length", "survived"}
+ENDING = {"fall", "box_hit", "gain", "lateral", "heading_error", "stepping", "length", "survived"}
 
 
 @pytest.fixture(scope="module")
@@ -145,7 +145,7 @@ def test_terms_add_up_and_the_ending_is_reported(make_env):
         _, reward, terminated, truncated, info = env.step(action)
         terms = {name: info[f"reward/{name}"] for name in WEIGHTS}
         assert np.isclose(reward, sum(terms.values()))
-        for name in ("alive", "tilt", "jerk", "posture", "proximity"):
+        for name in ("alive", "tilt", "jerk", "posture", "gait", "proximity"):
             assert 0 <= terms[name] / WEIGHTS[name] <= 1
         if terminated or truncated:
             break
@@ -162,6 +162,45 @@ def test_progress_has_a_speed_limit_forwards_only(make_env):
         env.distance = env._goal_distance()
         place(env, x=moved)
         assert np.isclose(env._reward_terms(np.zeros(12), False)["progress"], paid)
+
+
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_only_alternating_feet_please_the_step_clock(make_env, monkeypatch, robot):
+    env = make_env(robot, phase="walk")
+    env.reset(seed=0)
+    offsets, wrong = env.robot.foot_offsets, {}
+    gaits = {"step": lambda clock: (clock + offsets) % 1 >= 0.5, "late": lambda clock: (clock + offsets - 0.04) % 1 >= 0.5,
+             "opposite": lambda clock: (clock + offsets) % 1 < 0.5, "slide": lambda clock: np.ones(len(offsets), bool),
+             "hop": lambda clock: np.full(len(offsets), clock >= 0.5)}
+    for name, feet in gaits.items():
+        monkeypatch.setattr(env, "_feet_down", lambda: feet(env.clock))
+        wrong[name] = 0
+        for env.clock in np.arange(0.005, 1, 0.01):
+            wrong[name] += env.wrong_feet() / 100
+    assert wrong["step"] == wrong["late"] == 0
+    assert np.isclose(wrong["opposite"], 0.8) and np.isclose(wrong["slide"], 0.4) and np.isclose(wrong["hop"], 0.4)
+
+
+@pytest.mark.parametrize("robot", ("go2", "g1"))
+def test_standing_straight_is_its_own_mirror_image_but_for_the_clock(make_env, monkeypatch, robot):
+    """Without the clock, a symmetric policy could only answer it with a hop."""
+    monkeypatch.setattr("explore.env.JOINT_NOISE", 0.0)
+    env = make_env(robot, phase="walk")
+    state = env.reset(seed=0)[0]["state"]
+    mirrored = env.mirror.state(state)
+    assert np.allclose(state[:-2], mirrored[:-2], atol=1e-6)
+    assert np.isclose(np.linalg.norm(state[-2:] - mirrored[-2:]), 2)     # opposite points of the circle
+
+
+def test_gait_costs_only_while_moving_forwards(make_env, monkeypatch):
+    env = make_env(phase="walk")
+    env.reset(seed=0)
+    monkeypatch.setattr(env, "wrong_feet", lambda: 0.5)
+    for moved, paid in ((0.01, 0.25), (0.1, 0.5), (0.0, 0.0), (-0.01, 0.0)):
+        place(env)
+        env.distance = env._goal_distance()
+        place(env, x=moved)
+        assert np.isclose(env._reward_terms(np.zeros(12), False)["gait"], paid * WEIGHTS["gait"])
 
 
 def test_a_box_hit_ends_the_episode(make_env):
@@ -209,6 +248,7 @@ def start_as_mirror_image(env, other):
     env.data.qpos[body.arm_qpos] = qpos[body.arm_qpos][robot.arm_mirror_index] * robot.arm_mirror_sign
     env.data.ctrl[body.arm_ctrl] = env.data.qpos[body.arm_qpos]
     env.data.qvel[:] = 0
+    env.clock = (other.clock + 0.5) % 1.0
     env.pool.set_field(MirroredField(other.pool.field) if other.pool.field else None)
     return env._begin()
 

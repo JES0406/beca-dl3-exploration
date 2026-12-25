@@ -64,6 +64,8 @@ class Robot:
     mirror_sign: np.ndarray        # ... times mirror_sign[i]
     arm_mirror_index: np.ndarray
     arm_mirror_sign: np.ndarray
+    step_seconds: float            # one full cycle of the step clock
+    foot_offsets: np.ndarray       # where in the cycle each foot starts its swing, 0 to 1, in the order of _FEET
 
 
 def _twin(name):
@@ -76,7 +78,8 @@ def _twin(name):
     return name
 
 
-def _robot(name, joints, default_pose, base, fall_height, turns_sideways, arm_joints=(), arm_turns_sideways=()):
+def _robot(name, joints, default_pose, base, fall_height, turns_sideways, step_seconds, foot_offsets,
+           arm_joints=(), arm_turns_sideways=()):
     """turns_sideways: words in the names of the joints that turn about x or z (roll
     and yaw). Those change sign in the mirror; joints about y (pitch) do not."""
     return Robot(
@@ -86,7 +89,8 @@ def _robot(name, joints, default_pose, base, fall_height, turns_sideways, arm_jo
         mirror_index=np.array([joints.index(_twin(joint)) for joint in joints]),
         mirror_sign=np.array([-1.0 if any(word in joint for word in turns_sideways) else 1.0 for joint in joints]),
         arm_mirror_index=np.arange(len(arm_joints)),
-        arm_mirror_sign=np.array([-1.0 if joint in arm_turns_sideways else 1.0 for joint in arm_joints]))
+        arm_mirror_sign=np.array([-1.0 if joint in arm_turns_sideways else 1.0 for joint in arm_joints]),
+        step_seconds=step_seconds, foot_offsets=np.array(foot_offsets))
 
 
 _LEG_JOINTS = tuple(f"{leg}_{part}_joint" for leg in ("FL", "FR", "RL", "RR") for part in ("hip", "thigh", "calf"))
@@ -101,11 +105,16 @@ _G1_JOINTS = tuple(
 # Unitree's own standing pose for the G1 (unitree_rl_lab, FixStand).
 _G1_STAND = (-0.1, 0, 0, 0.3, -0.2, 0) * 2 + (0, 0, 0) + (0, 0.25, 0, 0.97, 0.15, 0, 0) + (0, -0.25, 0, 0.97, -0.15, 0, 0)
 
+# The gaits. Mirrored feet are half a cycle apart: that is what makes a step, and not a hop,
+# the mirror image of itself half a cycle later (see ExploreEnv.wrong_feet).
+_LEFT_RIGHT = 0.8, (0, 0.5)              # s; left, right. The cycle the G1 walked with before
+_TROT = 0.5, (0, 0.5, 0.5, 0)            # s; FL with RR, then FR with RL
+
 ROBOTS = {
-    "go2": _robot("go2", _LEG_JOINTS, _CROUCH, "base", 0.15, ("hip",)),
-    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, "pelvis", 0.45, ("roll", "yaw")),
+    "go2": _robot("go2", _LEG_JOINTS, _CROUCH, "base", 0.15, ("hip",), *_TROT),
+    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, "pelvis", 0.45, ("roll", "yaw"), *_LEFT_RIGHT),
     # The gripper is rigid: it is no use here, and its light, stiff fingers need a small time step.
-    "go2_d1": _robot("go2_d1", _LEG_JOINTS, _CROUCH, "base_link", 0.15, ("hip",),
+    "go2_d1": _robot("go2_d1", _LEG_JOINTS, _CROUCH, "base_link", 0.15, ("hip",), *_TROT,
                      arm_joints=tuple(f"d1_Joint{i}" for i in range(1, 7)),
                      arm_turns_sideways=("d1_Joint1", "d1_Joint4", "d1_Joint6")),
 }

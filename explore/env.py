@@ -5,7 +5,7 @@
     obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 
     observation  image  64x64 RGB from the robot's camera, refreshed at 10 Hz
-                 state  what the robot feels of its own body (STATE below)
+                 state  what the robot feels of its own body, and the step clock
                  goal   direction (xi / pi, positive to the left) and distance / 40 m
     action       one joint target per joint, in [-1, 1], at 50 Hz
     episode      30 s; a box hit or a fall ends it
@@ -45,6 +45,11 @@ WEIGHTS = {
     "tilt": -0.05,
     "jerk": -0.05,
     "posture": -0.05,
+    # Hopping instead of stepping: taken off the progress, for the share of the feet that are not where
+    # the step clock wants them: with left and right doing the same, half of them. It is only
+    # paid while moving forwards, and is less than `progress`: stepping on the spot earns nothing, and
+    # moving forwards always earns something, however badly.
+    "gait": -0.8,
     # Room for error around the boxes. Never more than `alive`: waiting beside a box
     # never costs, so running into it to end the episode never pays.
     "proximity": -0.15,
@@ -57,6 +62,8 @@ FULL_JERK = 1.0          # ... the jerk term when actions change by this much pe
 FULL_POSTURE = 0.5       # ... the posture term this many rad from the default pose (root mean square)
 MARGIN = 0.7             # m from the robot's centre to a box face where the proximity term starts
 
+SWITCH = 0.05            # of a cycle, before and after a foot should land or leave: there, both are right
+
 # The blocks of `state`, in order. Mirroring keeps, or changes the sign of, each
 # component of a vector: positions and velocities change y, rotations change x and z.
 VECTOR, ROTATION = np.array([1, -1, 1]), np.array([-1, 1, -1])
@@ -64,7 +71,8 @@ VECTOR, ROTATION = np.array([1, -1, 1]), np.array([-1, 1, -1])
 # than this (see SymmetricNormalize). The arm is still for a whole episode, so its
 # spread is unknown for many episodes: it is left almost as it is, in rad.
 STATE_FLOOR = {"gravity_body": 0.1, "velocity_body": 0.1, "angular_velocity_body": 0.1,
-               "joint_position": 0.1, "joint_velocity": 1.0, "last_action": 0.1, "arm_position": 1.0}
+               "joint_position": 0.1, "joint_velocity": 1.0, "last_action": 0.1, "arm_position": 1.0,
+               "clock": 0.1}
 
 VIDEO_SIZE = (480, 640)  # height, width
 
@@ -73,7 +81,8 @@ def make_mirror(robot):
     joints = (robot.mirror_index, robot.mirror_sign)
     straight = np.arange(3)
     blocks = [(straight, VECTOR), (straight, VECTOR), (straight, ROTATION), joints, joints, joints,
-              (robot.arm_mirror_index, robot.arm_mirror_sign)]
+              (robot.arm_mirror_index, robot.arm_mirror_sign),
+              (np.arange(2), np.array([-1, -1]))]         # the clock: half a cycle later
     starts = np.cumsum([0] + [len(index) for index, _ in blocks])
     return Mirror(state_index=np.concatenate([start + index for start, (index, _) in zip(starts, blocks)]).astype(int),
                   state_sign=np.concatenate([sign for _, sign in blocks]),
@@ -103,7 +112,7 @@ class ExploreEnv(gym.Env):
 
         joints, arm = len(self.robot.joints), len(self.robot.arm_joints)
         sizes = {"gravity_body": 3, "velocity_body": 3, "angular_velocity_body": 3, "joint_position": joints,
-                 "joint_velocity": joints, "last_action": joints, "arm_position": arm}
+                 "joint_velocity": joints, "last_action": joints, "arm_position": arm, "clock": 2}
         self.state_floor = np.concatenate([np.full(n, STATE_FLOOR[name]) for name, n in sizes.items()])
         self.mirror = make_mirror(self.robot)
         self.action_space = gym.spaces.Box(-1.0, 1.0, (joints,), np.float32)
@@ -131,6 +140,7 @@ class ExploreEnv(gym.Env):
         if options and "field_seed" in options:
             field_seed, box_free = options["field_seed"], False
         self.body.reset(self.np_random, JOINT_NOISE)
+        self.clock = self.np_random.random()        # of a cycle
         boxes = self.phase == "dodge" and not box_free
         self.pool.set_field(BoxField(field_seed, density) if boxes else None)
         return self._begin(), {}
@@ -143,12 +153,14 @@ class ExploreEnv(gym.Env):
         self.last_action = np.zeros(len(self.robot.joints))
         self.start_distance = self.distance = self._goal_distance()
         self.lateral_sum = self.heading_sum = 0.0
+        self.forward_sum = self.stepping_sum = 0.0
         return self._observation()
 
     def step(self, action):
         action = np.clip(action, -1.0, 1.0)
         self._move(action)
         self.steps += 1
+        self.clock = (self.clock + 1 / CONTROL_HZ / self.robot.step_seconds) % 1.0
         hit = self.body.box_hit(self.pool.geom_ids)
         fall = self.body.fallen()
         terminated = bool(hit or fall)
@@ -163,7 +175,8 @@ class ExploreEnv(gym.Env):
         if terminated or truncated:
             info.update(fall=bool(fall), box_hit=bool(hit), survived=truncated, length=self.steps,
                         gain=self.start_distance - self.distance,
-                        lateral=self.lateral_sum / self.steps, heading_error=self.heading_sum / self.steps)
+                        lateral=self.lateral_sum / self.steps, heading_error=self.heading_sum / self.steps,
+                        stepping=self.stepping_sum / self.forward_sum if self.forward_sum else 0.0)
         return observation, float(sum(terms.values())), terminated, truncated, info
 
     def _move(self, action):
@@ -198,12 +211,30 @@ class ExploreEnv(gym.Env):
         x, y = body.position
         xi = goal_direction(x, y, body.yaw, GOAL)
         state = np.concatenate([body.gravity_body, body.velocity_body, body.angular_velocity_body,
-                                body.joint_position, body.joint_velocity, self.last_action, body.arm_position])
+                                body.joint_position, body.joint_velocity, self.last_action, body.arm_position,
+                                [np.cos(2 * np.pi * self.clock), np.sin(2 * np.pi * self.clock)]])
         return {"image": self.image.copy(), "state": state.astype(np.float32),
                 "goal": np.array([xi / np.pi, self._goal_distance() / GOAL_DISTANCE], np.float32)}
 
     def _goal_distance(self):
         return float(np.linalg.norm(GOAL - self.body.position))
+
+    # -- Gait ------------------------------------------------------------------------
+
+    def _feet_down(self):
+        return self.body.feet_down
+
+    def wrong_feet(self):
+        """Share of the feet that are up when the step clock wants them down, or the other way round.
+        A foot is up in the first half of its own cycle and down in the second.
+
+        Why a clock at all: a robot standing straight is its own mirror image, so a symmetric
+        policy can only answer with the same movement left and right: a hop. The mirror moves the
+        clock by half a cycle, and no moment of the clock is its own mirror image."""
+        phase = (self.clock + self.robot.foot_offsets) % 1.0
+        to_switch = np.abs((phase + 0.25) % 0.5 - 0.25)        # from the nearest of 0 and 0.5
+        wrong = (phase >= 0.5) != self._feet_down()
+        return float(np.mean(wrong & (to_switch > SWITCH)))
 
     # -- Reward ----------------------------------------------------------------------
 
@@ -211,12 +242,17 @@ class ExploreEnv(gym.Env):
         """This step's reward, term by term, weights included."""
         before, self.distance = self.distance, self._goal_distance()
         speed = (before - self.distance) * CONTROL_HZ      # m/s towards the goal
+        forward = 0.0 if self.phase == "stand" else float(np.clip(speed, 0.0, 1.0))
+        wrong = self.wrong_feet()
+        self.forward_sum += forward
+        self.stepping_sum += forward * (1 - wrong)
         values = {
             "progress": 0.0 if self.phase == "stand" else min(speed, 1.0),
             "alive": 1.0,
             "tilt": min(np.linalg.norm(self.body.gravity_body[:2]) / FULL_TILT, 1.0),
             "jerk": min(root_mean_square(action - self.last_action) / FULL_JERK, 1.0),
             "posture": min(root_mean_square(self.body.joint_position) / FULL_POSTURE, 1.0),
+            "gait": forward * wrong,
             "proximity": max(1.0 - self.pool.clearance(self.body.position) / MARGIN, 0.0),
             "end": float(terminated),
         }

@@ -76,7 +76,7 @@ class PhaseCurriculum(BaseCallback):
             elif box_free:      # only to see that walking is not forgotten
                 self.logger.record_mean("episodes/box_free_success", float(success(info)))
             else:
-                self.episodes.append({key: float(info[key]) for key in ("survived", "gain", "fall", "box_hit", "length")})
+                self.episodes.append({key: float(info[key]) for key in ("survived", "gain", "fall", "box_hit", "length", "stepping")})
                 if len(self.episodes) == WINDOW:
                     self._decide()
         return True
@@ -196,10 +196,10 @@ class Progress(BaseCallback):
         if curriculum.episodes:
             self.latest.update(success=curriculum.success_rate(), fall=curriculum.rate("fall"), hit=curriculum.rate("box_hit"),
                                gain=curriculum.rate("gain"), length=curriculum.rate("length"),
-                               survived=curriculum.rate("survived"),
+                               survived=curriculum.rate("survived"), stepping=curriculum.rate("stepping"),
                                # m/s towards the goal: falls to 0 at once when a robot learns to stand and wait
                                speed=curriculum.rate("gain") / curriculum.rate("length") * CONTROL_HZ)
-            for key in ("success", "fall", "hit", "gain", "length", "survived", "speed"):
+            for key in ("success", "fall", "hit", "gain", "length", "survived", "speed", "stepping"):
                 self.logger.record(f"episodes/{key}", self.latest[key])
         self.logger.record("curriculum/phase", PHASES.index(curriculum.phase))
         self.logger.record("curriculum/density", curriculum.density)

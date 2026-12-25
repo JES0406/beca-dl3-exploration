@@ -28,7 +28,7 @@ def test_wilson():
 
 
 def episode(seed, gain, **ending):
-    return {"seed": seed, "gain": gain, "lateral": 0.0, "heading_error": 0.0, "success": False, "survived": False,
+    return {"seed": seed, "gain": gain, "lateral": 0.0, "heading_error": 0.0, "stepping": 1.0, "success": False, "survived": False,
             "box_hit": False, "fall": False, **ending}
 
 

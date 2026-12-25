@@ -13,4 +13,4 @@ def test_the_right_behaviour_pays(robot, phase):
     assert broken_rules(phase, rows) == []
     if phase != "stand":
         best = max(rows, key=lambda name: rows[name][0][0.995])
-        assert best == {"walk": "forwards 1.0 m/s", "dodge": "dodge at 1.0 m/s, safe distance"}[phase]
+        assert best == {"walk": "forwards 1.0 m/s, stepping", "dodge": "dodge at 1.0 m/s, stepping"}[phase]
