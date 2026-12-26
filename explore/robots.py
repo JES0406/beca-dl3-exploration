@@ -343,9 +343,10 @@ class Body:
                 break
         data.ctrl[self.arm_ctrl] = data.qpos[self.arm_qpos]
 
-    def apply(self, action) -> None:
-        """Turn an action in [-1, 1] into joint targets. The arm keeps its own."""
-        target = self.robot.default_pose + self.robot.action_scale * np.clip(action, -1.0, 1.0)
+    def apply(self, action, swing=0.0) -> None:
+        """Turn an action in [-1, 1] into joint targets. The arm keeps its own.
+        swing: rad added to the target of each joint."""
+        target = self.robot.default_pose + self.robot.action_scale * np.clip(action, -1.0, 1.0) + swing
         self.data.ctrl[self.joint_ctrl] = np.clip(target, self.target_low, self.target_high)
 
     # -- Contacts --
@@ -367,6 +368,12 @@ class Body:
     @property
     def feet_down(self) -> np.ndarray:
         return np.array([self._touches(foot, {self.floor}) for foot in self.feet])
+
+    @property
+    def foot_heights(self) -> np.ndarray:
+        """m from the floor to the lowest point of each foot."""
+        return np.array([min(mujoco.mj_geomDistance(self.model, self.data, self.floor, geom, 1.0, None) for geom in foot)
+                         for foot in self.feet])
 
     # -- State. Read from qpos and qvel, which are up to date right after mj_step --
 

@@ -14,7 +14,7 @@ LENGTH = 10      # steps before the time limit
 
 
 class FakeEnv(gym.Env):
-    def __init__(self, robot="go2", camera="onboard", phase="stand", density=0.0, hide_boxes=False, render_mode=None):
+    def __init__(self, robot="go2", camera="onboard", phase="stand", density=0.0, hide_boxes=False, render_mode=None, trial="none"):
         self.observation_space = spaces.Dict(
             image=spaces.Box(0, 255, (64, 64, 3), np.uint8),
             state=spaces.Box(-np.inf, np.inf, (6,), np.float32),

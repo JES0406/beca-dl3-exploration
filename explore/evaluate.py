@@ -69,7 +69,7 @@ def run_episode(env, policy, seed, watch=None):
 
 def make_env(policy, density, hide_boxes=False, env_class=ExploreEnv, **kwargs):
     return env_class(policy.config["robot"], policy.config["camera"], phase="dodge" if density else "walk",
-                     density=density, hide_boxes=hide_boxes, **kwargs)
+                     density=density, hide_boxes=hide_boxes, trial=policy.config.get("trial", "none"), **kwargs)
 
 
 def _start_worker(folder, density, hide_boxes, env_class):

@@ -5,7 +5,7 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 
 from explore.common import CONTROL_HZ, FULL_DENSITY
-from explore.env import MAX_STEPS, STEPS_PER_IMAGE, WEIGHTS, ExploreEnv
+from explore.env import LIFT, LIFT_HEIGHT, MAX_STEPS, STEPS_PER_IMAGE, WEIGHTS, ExploreEnv
 from explore.robots import ROBOTS
 from explore.world import BoxField
 
@@ -192,6 +192,49 @@ def test_standing_straight_is_its_own_mirror_image_but_for_the_clock(make_env, m
     assert np.isclose(np.linalg.norm(state[-2:] - mirrored[-2:]), 2)     # opposite points of the circle
 
 
+@pytest.mark.parametrize("robot", ("go2", "g1"))
+def test_every_bit_of_a_lift_pays_but_a_hop_does_not(monkeypatch, robot):
+    env = ExploreEnv(robot, phase="walk", trial="lift")
+    env.reset(seed=0)
+    assert np.isclose(env.body.foot_heights.min(), 0, atol=1e-6)      # the reset puts the lowest foot on the floor
+    env.clock = 0.25                                     # the first foot should be highest
+    up = env.robot.foot_offsets == 0
+    heights = {"step": up * LIFT_HEIGHT, "half": up * LIFT_HEIGHT / 2, "hop": np.full(len(up), LIFT_HEIGHT),
+               "still": np.zeros(len(up)), "opposite": ~up * LIFT_HEIGHT}
+    paid = {}
+    for name, height in heights.items():
+        monkeypatch.setattr(type(env.body), "foot_heights", property(lambda body: height))
+        paid[name] = env.lift()
+    assert np.allclose([paid[name] for name in heights], [1, 0.5, 0, 0, 0])
+    monkeypatch.setattr(type(env.body), "foot_heights", property(lambda body: heights["step"]))
+    assert np.isclose(env._reward_terms(np.zeros(env.action_space.shape), False)["lift"], LIFT)
+    env.close()
+
+
+def test_the_swing_makes_a_go2_step_without_a_policy():
+    shares = {}
+    for trial in ("none", "swing"):
+        env = ExploreEnv("go2", phase="walk", trial=trial)
+        env.camera.close()
+        env.camera.image = lambda hide_boxes: np.zeros((64, 64, 3), np.uint8)
+        env.reset(seed=0)
+        right = []
+        for _ in range(200):
+            assert not env.step(np.zeros(12))[2]
+            right.append(1 - env.wrong_feet())
+        shares[trial] = np.mean(right[25:])
+    assert shares["none"] < 0.65 and shares["swing"] > 0.85
+
+
+def test_without_symmetry_the_mirror_changes_nothing():
+    env = ExploreEnv("go2", phase="walk", trial="no_symmetry")
+    obs, action = env.reset(seed=0)[0], env.action_space.sample()
+    assert same(env.mirror.observation(obs), obs) and (env.mirror.action(action) == action).all()
+    env.close()
+    with pytest.raises(ValueError):
+        ExploreEnv("go2", trial="hop")
+
+
 def test_gait_costs_only_while_moving_forwards(make_env, monkeypatch):
     env = make_env(phase="walk")
     env.reset(seed=0)
@@ -278,3 +321,16 @@ def test_a_mirrored_episode(make_env, robot, camera):
         # The renderer smooths edges a little differently on the left and on the right.
         assert differing(mirrored["image"], expected["image"]) < 0.04
         assert differing(mirrored["image"], obs["image"]) > 0.08      # without the flip
+
+
+@pytest.mark.parametrize("trial", ("lift", "swing"))
+def test_trials_keep_the_symmetry(trial):
+    env, other = (ExploreEnv("go2", phase="walk", trial=trial) for _ in range(2))
+    env.reset(seed=1)
+    start_as_mirror_image(other, env)
+    for action in actions(env, 25):
+        a, b = env.step(action), other.step(env.mirror.action(action))
+        assert np.isclose(a[1], b[1], atol=1e-5)
+        assert np.allclose(b[0]["state"], env.mirror.observation(a[0])["state"], atol=1e-4)
+    env.close()
+    other.close()

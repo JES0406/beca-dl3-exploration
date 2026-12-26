@@ -111,7 +111,7 @@ and yaw, not roll and pitch, and is above `BOX_HEIGHT`.
 ```python
 class ExploreEnv(gym.Env):
     def __init__(self, robot="go2", camera="onboard", phase="stand", density=0.0,
-                 hide_boxes=False, render_mode=None): ...
+                 hide_boxes=False, render_mode=None, trial="none"): ...   # trial: a way to get steps, see TRIALS
     def set_phase(self, phase, density=0.0): ...          # "stand", "walk", "dodge"; from the next reset
     observation_space: Dict(image: (64, 64, 3) uint8, state: (n,) float32, goal: (2,) float32)
     action_space: Box(-1, 1, (len(robot.joints),))

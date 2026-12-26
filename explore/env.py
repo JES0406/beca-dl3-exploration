@@ -25,6 +25,12 @@ from explore.symmetry import Mirror
 from explore.world import POOL_SIZE, BoxField, BoxPool, add_world
 
 PHASES = ("stand", "walk", "dodge")
+# Ways to get steps instead of hops, each a single change, to be compared in short runs:
+#   none         the step clock and the gait term alone
+#   no_symmetry  the networks do not know about the mirror
+#   lift         the reward also pays for every bit a foot is lifted when the clock says so
+#   swing        the clock lifts the legs, and the policy corrects the movement
+TRIALS = ("none", "no_symmetry", "lift", "swing")
 GOAL = np.array([GOAL_DISTANCE, 0.0])
 MAX_STEPS = EPISODE_SECONDS * CONTROL_HZ
 STEPS_PER_IMAGE = CONTROL_HZ // CAMERA_HZ
@@ -57,6 +63,11 @@ WEIGHTS = {
     # that the tallest robot (G1) gains by toppling forwards. Much larger, and standing still wins.
     "end": -40.0,
 }
+LIFT = 0.3               # trial "lift": reward of a step with the right feet LIFT_HEIGHT up and the others down
+LIFT_HEIGHT = 0.08       # m
+SWING = 0.3              # rad, trial "swing": the largest bend, times the pattern below for each joint of a leg
+SWING_PATTERN = {"go2": (0, 1, -2), "go2_d1": (0, 1, -2),      # hip, thigh, calf
+                 "g1": (-1, 0, 0, 2, -1, 0)}                 # hip pitch, roll, yaw, knee, ankle pitch, roll
 FULL_TILT = 0.5          # the tilt term is full at 30 degrees: sin(30 deg)
 FULL_JERK = 1.0          # ... the jerk term when actions change by this much per step (root mean square)
 FULL_POSTURE = 0.5       # ... the posture term this many rad from the default pose (root mean square)
@@ -89,13 +100,21 @@ def make_mirror(robot):
                   action_index=robot.mirror_index, action_sign=robot.mirror_sign)
 
 
+def no_mirror(states, actions):
+    """A mirror that changes nothing, so that the symmetric networks are ordinary ones."""
+    return Mirror(np.arange(states), np.ones(states), np.arange(actions), np.ones(actions), off=True)
+
+
 class ExploreEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": CONTROL_HZ}
 
     def __init__(self, robot="go2", camera="onboard", phase="stand", density=0.0,
-                 hide_boxes=False, render_mode=None):
+                 hide_boxes=False, render_mode=None, trial="none"):
         """camera: "onboard" or "chase". hide_boxes: the boxes are there, but the
-        policy's camera does not draw them (a baseline)."""
+        policy's camera does not draw them (a baseline). trial: one of TRIALS."""
+        if trial not in TRIALS:
+            raise ValueError(f"trial {trial!r} is not one of {TRIALS}")
+        self.trial = trial
         self.robot = ROBOTS[robot]
         self.hide_boxes = hide_boxes
         self.render_mode = render_mode
@@ -114,7 +133,7 @@ class ExploreEnv(gym.Env):
         sizes = {"gravity_body": 3, "velocity_body": 3, "angular_velocity_body": 3, "joint_position": joints,
                  "joint_velocity": joints, "last_action": joints, "arm_position": arm, "clock": 2}
         self.state_floor = np.concatenate([np.full(n, STATE_FLOOR[name]) for name, n in sizes.items()])
-        self.mirror = make_mirror(self.robot)
+        self.mirror = no_mirror(sum(sizes.values()), joints) if trial == "no_symmetry" else make_mirror(self.robot)
         self.action_space = gym.spaces.Box(-1.0, 1.0, (joints,), np.float32)
         self.observation_space = gym.spaces.Dict({
             "image": gym.spaces.Box(0, 255, (IMAGE_SIZE, IMAGE_SIZE, 3), np.uint8),
@@ -158,9 +177,9 @@ class ExploreEnv(gym.Env):
 
     def step(self, action):
         action = np.clip(action, -1.0, 1.0)
+        self.clock = (self.clock + 1 / CONTROL_HZ / self.robot.step_seconds) % 1.0
         self._move(action)
         self.steps += 1
-        self.clock = (self.clock + 1 / CONTROL_HZ / self.robot.step_seconds) % 1.0
         hit = self.body.box_hit(self.pool.geom_ids)
         fall = self.body.fallen()
         terminated = bool(hit or fall)
@@ -180,7 +199,7 @@ class ExploreEnv(gym.Env):
         return observation, float(sum(terms.values())), terminated, truncated, info
 
     def _move(self, action):
-        self.body.apply(action)
+        self.body.apply(action, self._swing() if self.trial == "swing" else 0.0)
         self.pool.update(self.body.position)
         mujoco.mj_step(self.model, self.data, self.physics_steps)
 
@@ -236,6 +255,23 @@ class ExploreEnv(gym.Env):
         wrong = (phase >= 0.5) != self._feet_down()
         return float(np.mean(wrong & (to_switch > SWITCH)))
 
+    def _up(self):
+        """Per foot, from the clock: 1 in the middle of its time in the air, -1 in the middle of its time on the floor."""
+        return np.sin(2 * np.pi * (self.clock + self.robot.foot_offsets))
+
+    def _swing(self):
+        """rad to add to each joint target: every leg bends while its foot should be up."""
+        swing = np.zeros(len(self.robot.joints))       # the legs come first, in the order of the feet
+        legs = SWING * np.outer(np.maximum(self._up(), 0.0), SWING_PATTERN[self.robot.name])
+        swing[:legs.size] = legs.ravel()
+        return swing
+
+    def lift(self):
+        """0 to 1: how high the feet are that should be up, less how high the others are. Half a lift
+        earns half. Feet that go up together, left and right, earn nothing."""
+        height = np.clip(self.body.foot_heights / LIFT_HEIGHT, 0.0, 1.0)
+        return max(float(self._up() @ height) / (len(height) / 2), 0.0)
+
     # -- Reward ----------------------------------------------------------------------
 
     def _reward_terms(self, action, terminated):
@@ -256,7 +292,10 @@ class ExploreEnv(gym.Env):
             "proximity": max(1.0 - self.pool.clearance(self.body.position) / MARGIN, 0.0),
             "end": float(terminated),
         }
-        return {name: WEIGHTS[name] * value for name, value in values.items()}
+        terms = {name: WEIGHTS[name] * value for name, value in values.items()}
+        if self.trial == "lift":
+            terms["lift"] = 0.0 if self.phase == "stand" else LIFT * self.lift()
+        return terms
 
 
 def root_mean_square(x):

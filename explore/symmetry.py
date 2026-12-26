@@ -51,10 +51,13 @@ class Mirror:
     state_sign: np.ndarray
     action_index: np.ndarray
     action_sign: np.ndarray
+    off: bool = False            # leave images and goal alone too: with identity maps, no symmetry at all
 
     def observation(self, obs):
         """The mirrored observation. Images may have their channels last (as the
         environment gives them) or first (as SB3 feeds them to a network)."""
+        if self.off:
+            return obs
         image, goal = obs["image"], obs["goal"]
         # Images are square: if the last two axes are equal, the last one is the width.
         width = -1 if image.shape[-1] == image.shape[-2] else -2

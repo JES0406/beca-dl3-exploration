@@ -32,7 +32,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecTransposeImage
 
 from explore.buffer import FrameReplayBuffer
 from explore.callbacks import AdaptiveLearningRate, Keeper, PhaseCurriculum, Progress, RefillBuffer
-from explore.env import ExploreEnv
+from explore.env import TRIALS, ExploreEnv
 from explore.robots import ROBOTS
 from explore.runs import ALGORITHMS, RUNS, git_commit, read_config, read_state, saved_policies, write_json
 from explore.symmetry import SymmetricNormalize, SymmetricPPOPolicy, SymmetricSACPolicy
@@ -109,7 +109,8 @@ def train(config, resume=False, evidence=True, env_class=ExploreEnv, **changes):
         state = read_state(latest)
         print(f"resuming {latest} at step {state['steps']}", flush=True)
     curriculum = PhaseCurriculum(state.get("curriculum"))
-    env = env_class(config["robot"], config["camera"], phase=curriculum.phase, density=curriculum.density)
+    env = env_class(config["robot"], config["camera"], phase=curriculum.phase, density=curriculum.density,
+                    trial=config.get("trial", "none"))
 
     if resume:
         model = ALGORITHMS[algorithm].load(latest / "model.zip", env=wrap(env, latest / "normalizer.pkl"))
@@ -146,6 +147,7 @@ def main():
     parser.add_argument("--robot", choices=ROBOTS, default="go2")
     parser.add_argument("--camera", choices=("onboard", "chase"), default="onboard")
     parser.add_argument("--hours", type=float, help="training time, all parts of the run together (default: 10 minutes)")
+    parser.add_argument("--trial", choices=TRIALS, default="none", help="a way to get steps instead of hops (explore/env.py)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--approved", action="store_true", help="a person approved this setup: may run longer than 10 minutes")
     parser.add_argument("--resume", action="store_true", help="go on with runs/<name>, with the robot and camera it began with")
@@ -162,7 +164,7 @@ def main():
     else:
         if folder.exists():
             raise SystemExit(f"{folder} exists: choose another --name, or --resume it")
-        config = dict(algorithm=args.algorithm, name=args.name, robot=args.robot, camera=args.camera, seed=args.seed,
+        config = dict(algorithm=args.algorithm, name=args.name, robot=args.robot, camera=args.camera, trial=args.trial, seed=args.seed,
                       hours=args.hours or FREE_HOURS, approved=args.approved, commit=git_commit())
     if config["hours"] > FREE_HOURS and not config["approved"]:
         raise SystemExit("longer than 10 minutes: a person has to approve the setup first, then add --approved")
