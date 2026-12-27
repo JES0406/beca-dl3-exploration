@@ -56,6 +56,11 @@ WEIGHTS = {
     # paid while moving forwards, and is less than `progress`: stepping on the spot earns nothing, and
     # moving forwards always earns something, however badly.
     "gait": -0.8,
+    # Leaning the torso, for a robot whose torso moves on its base (G1; for the others, `tilt` is enough).
+    # A share of what is left of the progress after the gait term, so that moving forwards still always
+    # earns something. The G1 swung its torso far to each side at every step, and its camera with it.
+    # Not more: a slow and clumsy first walk must still beat standing (explore/reward_table.py).
+    "torso": -0.25,
     # Room for error around the boxes. Never more than `alive`: waiting beside a box
     # never costs, so running into it to end the episode never pays.
     "proximity": -0.15,
@@ -69,6 +74,7 @@ SWING = 0.3              # rad, trial "swing": the largest bend, times the patte
 SWING_PATTERN = {"go2": (0, 1, -2), "go2_d1": (0, 1, -2),      # hip, thigh, calf
                  "g1": (-1, 0, 0, 2, -1, 0)}                 # hip pitch, roll, yaw, knee, ankle pitch, roll
 FULL_TILT = 0.5          # the tilt term is full at 30 degrees: sin(30 deg)
+FREE_LEAN, FULL_LEAN = 0.1, 0.5   # sines: the torso term starts at 6 degrees, normal in a walk, and is full at 30
 FULL_JERK = 1.0          # ... the jerk term when actions change by this much per step (root mean square)
 FULL_POSTURE = 0.5       # ... the posture term this many rad from the default pose (root mean square)
 MARGIN = 0.7             # m from the robot's centre to a box face where the proximity term starts
@@ -172,7 +178,7 @@ class ExploreEnv(gym.Env):
         self.last_action = np.zeros(len(self.robot.joints))
         self.start_distance = self.distance = self._goal_distance()
         self.lateral_sum = self.heading_sum = 0.0
-        self.forward_sum = self.stepping_sum = 0.0
+        self.forward_sum = self.stepping_sum = self.lean_sum = 0.0
         return self._observation()
 
     def step(self, action):
@@ -188,6 +194,7 @@ class ExploreEnv(gym.Env):
         terms = self._reward_terms(action, terminated)
         self.last_action = action
         observation = self._observation()
+        self.lean_sum += self.body.lean
         self.lateral_sum += abs(self.body.position[1])
         self.heading_sum += abs(observation["goal"][0]) * np.pi
         info = {f"reward/{name}": value for name, value in terms.items()}
@@ -195,7 +202,8 @@ class ExploreEnv(gym.Env):
             info.update(fall=bool(fall), box_hit=bool(hit), survived=truncated, length=self.steps,
                         gain=self.start_distance - self.distance,
                         lateral=self.lateral_sum / self.steps, heading_error=self.heading_sum / self.steps,
-                        stepping=self.stepping_sum / self.forward_sum if self.forward_sum else 0.0)
+                        stepping=self.stepping_sum / self.forward_sum if self.forward_sum else 0.0,
+                        lean=self.lean_sum / self.steps)
         return observation, float(sum(terms.values())), terminated, truncated, info
 
     def _move(self, action):
@@ -259,6 +267,12 @@ class ExploreEnv(gym.Env):
         """Per foot, from the clock: 1 in the middle of its time in the air, -1 in the middle of its time on the floor."""
         return np.sin(2 * np.pi * (self.clock + self.robot.foot_offsets))
 
+    def _leaning(self):
+        """0 to 1: how far the torso leans, beyond what a normal walk needs."""
+        if self.robot.torso == self.robot.base:
+            return 0.0
+        return float(np.clip((np.sin(self.body.lean) - FREE_LEAN) / (FULL_LEAN - FREE_LEAN), 0.0, 1.0))
+
     def _swing(self):
         """rad to add to each joint target: every leg bends while its foot should be up."""
         swing = np.zeros(len(self.robot.joints))       # the legs come first, in the order of the feet
@@ -289,6 +303,7 @@ class ExploreEnv(gym.Env):
             "jerk": min(root_mean_square(action - self.last_action) / FULL_JERK, 1.0),
             "posture": min(root_mean_square(self.body.joint_position) / FULL_POSTURE, 1.0),
             "gait": forward * wrong,
+            "torso": forward * (1 + WEIGHTS["gait"] * wrong) * self._leaning(),
             "proximity": max(1.0 - self.pool.clearance(self.body.position) / MARGIN, 0.0),
             "end": float(terminated),
         }

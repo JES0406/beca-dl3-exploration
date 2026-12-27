@@ -59,6 +59,7 @@ class Robot:
     action_scale: np.ndarray       # rad of joint target per unit of action
     arm_joints: tuple[str, ...]    # held still
     base: str                      # name of the base body
+    torso: str                     # name of the body that must stay upright: the base, if there is nothing above it
     fall_height: float             # m; base below this is a fall
     mirror_index: np.ndarray       # joint i of the mirrored robot is joint mirror_index[i] ...
     mirror_sign: np.ndarray        # ... times mirror_sign[i]
@@ -79,13 +80,13 @@ def _twin(name):
 
 
 def _robot(name, joints, default_pose, base, fall_height, turns_sideways, step_seconds, foot_offsets,
-           arm_joints=(), arm_turns_sideways=()):
+           arm_joints=(), arm_turns_sideways=(), torso=None):
     """turns_sideways: words in the names of the joints that turn about x or z (roll
     and yaw). Those change sign in the mirror; joints about y (pitch) do not."""
     return Robot(
         name=name, joints=joints, default_pose=np.array(default_pose, dtype=float),
         action_scale=np.full(len(joints), ACTION_SCALE),
-        arm_joints=arm_joints, base=base, fall_height=fall_height,
+        arm_joints=arm_joints, base=base, torso=torso or base, fall_height=fall_height,
         mirror_index=np.array([joints.index(_twin(joint)) for joint in joints]),
         mirror_sign=np.array([-1.0 if any(word in joint for word in turns_sideways) else 1.0 for joint in joints]),
         arm_mirror_index=np.arange(len(arm_joints)),
@@ -112,7 +113,7 @@ _TROT = 0.5, (0, 0.5, 0.5, 0)            # s; FL with RR, then FR with RL
 
 ROBOTS = {
     "go2": _robot("go2", _LEG_JOINTS, _CROUCH, "base", 0.15, ("hip",), *_TROT),
-    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, "pelvis", 0.45, ("roll", "yaw"), *_LEFT_RIGHT),
+    "g1": _robot("g1", _G1_JOINTS, _G1_STAND, "pelvis", 0.45, ("roll", "yaw"), *_LEFT_RIGHT, torso="torso_link"),
     # The gripper is rigid: it is no use here, and its light, stiff fingers need a small time step.
     "go2_d1": _robot("go2_d1", _LEG_JOINTS, _CROUCH, "base_link", 0.15, ("hip",), *_TROT,
                      arm_joints=tuple(f"d1_Joint{i}" for i in range(1, 7)),
@@ -306,6 +307,7 @@ class Body:
         self.home = model.key("home").id
 
         base = model.body(robot.base).id
+        self.torso = model.body(robot.torso).id
         self.floor = model.geom("floor").id
         self.geoms = {g for g in range(model.ngeom) if model.body_rootid[model.geom_bodyid[g]] == base}
         self.feet = [{model.geom(name).id for name in foot} for foot in _FEET[robot.name]]
@@ -368,6 +370,11 @@ class Body:
     @property
     def feet_down(self) -> np.ndarray:
         return np.array([self._touches(foot, {self.floor}) for foot in self.feet])
+
+    @property
+    def lean(self) -> float:
+        """rad between the torso and upright, in any direction."""
+        return float(np.arccos(np.clip(self.data.xmat[self.torso, 8], -1.0, 1.0)))
 
     @property
     def foot_heights(self) -> np.ndarray:

@@ -71,6 +71,7 @@ class Robot:
     action_scale: np.ndarray       # rad of joint target per unit of action
     arm_joints: tuple[str, ...]    # held still; empty except go2_d1
     base: str                      # name of the base body
+    torso: str                     # name of the body that must stay upright
     fall_height: float             # m; base below this is a fall
     mirror_index: np.ndarray       # joint i of the mirrored robot is joint mirror_index[i] ...
     mirror_sign: np.ndarray        # ... times mirror_sign[i]
@@ -130,7 +131,7 @@ half a cycle, so a symmetric policy can step left, right; without it, it can onl
 `gait` reward pays less for metres made with the feet against the clock.
 
 `info` at the end of an episode: `fall`, `box_hit` (bools), `gain` (m closer to the
-goal), `lateral` (mean |y|), `heading_error` (mean |xi|), `stepping` (share of feet that follow the clock), `length` (steps),
+goal), `lateral` (mean |y|), `heading_error` (mean |xi|), `stepping` (share of feet that follow the clock), `lean` (mean angle of the torso from upright, rad), `length` (steps),
 `survived` (reached the time limit). Every step: `reward/<term>` for each term.
 
 `reset(seed=s)` fixes everything: field, joint offsets, arm pose.

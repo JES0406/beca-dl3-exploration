@@ -1,5 +1,6 @@
 """The environment against its contract. Draws images: MUJOCO_GL=egl, or setup/wsl_gl.sh."""
 
+import mujoco
 import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
@@ -9,7 +10,7 @@ from explore.env import LIFT, LIFT_HEIGHT, MAX_STEPS, STEPS_PER_IMAGE, WEIGHTS, 
 from explore.robots import ROBOTS
 from explore.world import BoxField
 
-ENDING = {"fall", "box_hit", "gain", "lateral", "heading_error", "stepping", "length", "survived"}
+ENDING = {"fall", "box_hit", "gain", "lateral", "heading_error", "stepping", "lean", "length", "survived"}
 
 
 @pytest.fixture(scope="module")
@@ -145,7 +146,7 @@ def test_terms_add_up_and_the_ending_is_reported(make_env):
         _, reward, terminated, truncated, info = env.step(action)
         terms = {name: info[f"reward/{name}"] for name in WEIGHTS}
         assert np.isclose(reward, sum(terms.values()))
-        for name in ("alive", "tilt", "jerk", "posture", "gait", "proximity"):
+        for name in ("alive", "tilt", "jerk", "posture", "gait", "torso", "proximity"):
             assert 0 <= terms[name] / WEIGHTS[name] <= 1
         if terminated or truncated:
             break
@@ -233,6 +234,32 @@ def test_without_symmetry_the_mirror_changes_nothing():
     env.close()
     with pytest.raises(ValueError):
         ExploreEnv("go2", trial="hop")
+
+
+def test_only_a_leaning_g1_torso_costs(make_env, monkeypatch):
+    monkeypatch.setattr("explore.env.JOINT_NOISE", 0.0)
+    env = make_env("g1", phase="walk")
+    env.reset(seed=0)
+    waist = env.model.joint("waist_roll_joint").qposadr[0]
+    costs = []
+    for roll in (0.0, 0.09, 0.3, -0.3):
+        env.data.qpos[waist] = roll
+        mujoco.mj_kinematics(env.model, env.data)
+        assert np.isclose(env.body.lean, abs(roll), atol=0.01)
+        for wrong, moved in ((0.0, 0.02), (1.0, 0.02), (0.0, -0.02)):
+            monkeypatch.setattr(env, "wrong_feet", lambda: wrong)
+            place(env)
+            env.distance = env._goal_distance()
+            place(env, x=moved)
+            terms = env._reward_terms(np.zeros(env.action_space.shape), False)
+            costs.append(-terms["torso"])
+            assert moved < 0 or terms["progress"] + terms["gait"] + terms["torso"] > 0     # forwards always earns
+    straight, little, right, left = np.reshape(costs, (4, 3))
+    assert np.allclose(straight, 0) and np.allclose(little, 0, atol=0.02) and np.allclose(right, left, atol=0.02)
+    assert 0.1 < right[0] < 0.15 and np.isclose(right[1], 0.2 * right[0]) and np.isclose(right[2], 0)
+    dog = make_env("go2", phase="walk")
+    dog.reset(seed=0)
+    assert dog._leaning() == 0
 
 
 def test_gait_costs_only_while_moving_forwards(make_env, monkeypatch):

@@ -113,7 +113,7 @@ class AdaptiveLearningRate(BaseCallback):
     divide the learning rate by 1.5; below half of it, multiply it by 1.5."""
 
     TARGET_KL = 0.01
-    LOWEST, HIGHEST = 1e-5, 1e-3
+    LOWEST, HIGHEST = 1e-6, 1e-3     # at 1e-5, updates came out 2 to 5 times too large after a day of training
 
     def __init__(self, rate):
         """rate: where to start. A resumed run must give the rate it was saved
@@ -201,6 +201,7 @@ class Progress(BaseCallback):
                                speed=curriculum.rate("gain") / curriculum.rate("length") * CONTROL_HZ)
             for key in ("success", "fall", "hit", "gain", "length", "survived", "speed", "stepping"):
                 self.logger.record(f"episodes/{key}", self.latest[key])
+        self.logger.record_mean("episodes/lean", np.degrees(info["lean"]))
         self.logger.record("curriculum/phase", PHASES.index(curriculum.phase))
         self.logger.record("curriculum/density", curriculum.density)
 

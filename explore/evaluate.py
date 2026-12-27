@@ -18,6 +18,8 @@ in (bootstrap). If the interval is above zero, it is more than chance.
 `stepping` is the share of the feet that are where the step clock wants them while
 the robot moves forwards: 100% steps, about 60% hops or slides.
 
+`lean` is the mean angle between the torso and upright.
+
 Use the validation worlds to choose between checkpoints. The test worlds are for
 the final numbers: choosing with them would make those too good.
 
@@ -61,7 +63,7 @@ def run_episode(env, policy, seed, watch=None):
             path.append(env.body.position[:2].tolist())
         if watch:
             watch(env, observation)
-    numbers = {key: float(info[key]) for key in ("gain", "lateral", "heading_error", "stepping", "length")}
+    numbers = {key: float(info[key]) for key in ("gain", "lateral", "heading_error", "stepping", "lean", "length")}
     verdicts = {key: bool(info[key]) for key in ("survived", "box_hit", "fall")}
     return {"seed": seed, **numbers, **verdicts, "success": bool(success(info)),
             "path": np.round(path, 2).tolist()}
@@ -101,7 +103,7 @@ def wilson(count, n, z=1.96):
 
 def summarise(episodes):
     summary = {"episodes": len(episodes)}
-    for key in ("gain", "lateral", "heading_error", "stepping"):
+    for key in ("gain", "lateral", "heading_error", "stepping", "lean"):
         summary[key] = float(np.mean([episode[key] for episode in episodes]))
     for key in ("success", "survived", "box_hit", "fall"):
         count = sum(episode[key] for episode in episodes)
@@ -144,10 +146,10 @@ def table(result):
     """The numbers as lines of text."""
     def rate(value):
         return f"{value['rate']:4.0%} ({value['interval'][0]:3.0%}-{value['interval'][1]:4.0%})"
-    lines = [f"{'boxes':6}{'who':8}{'gain':>7}{'lateral':>9}{'heading':>9}{'stepping':>10}  {'success':16}{'survived':16}{'box hit':16}{'fall':16}"]
+    lines = [f"{'boxes':6}{'who':8}{'gain':>7}{'lateral':>9}{'heading':>9}{'stepping':>10}{'lean':>8}  {'success':16}{'survived':16}{'box hit':16}{'fall':16}"]
     for name, density in result["densities"].items():
         for row, s in density["summary"].items():
-            lines.append(f"{name:6}{row:8}{s['gain']:6.1f}m{s['lateral']:8.2f}m{np.degrees(s['heading_error']):6.0f}deg{s['stepping']:10.0%}  "
+            lines.append(f"{name:6}{row:8}{s['gain']:6.1f}m{s['lateral']:8.2f}m{np.degrees(s['heading_error']):6.0f}deg{s['stepping']:10.0%}{np.degrees(s['lean']):5.0f}deg  "
                          + "".join(f"{rate(s[key]):16}" for key in ("success", "survived", "box_hit", "fall")))
         for row, c in density["policy_against"].items():
             lines.append(f"      policy gains {c['difference']:+.1f} m against {row} ({c['interval'][0]:+.1f} to "
