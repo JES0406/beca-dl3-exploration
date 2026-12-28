@@ -148,6 +148,7 @@ NO_BOXES = {
     "forwards 0.3 m/s, stepping": (go(0.3), "steps"),
     "forwards 1.0 m/s, stepping": (go(1.0), "steps"),
     "forwards 0.3 m/s, worst style": (go(0.3), "worst"),
+    "forwards 1.0 m/s, worst style": (go(1.0), "worst"),
     "forwards 0.3 m/s 2 s, fall": (then_fall(go(0.3), 2), "plain"),
     "forwards 0.3 m/s 5 s, fall": (then_fall(go(0.3), 5), "plain"),
     "forwards 1.0 m/s 2 s, fall": (then_fall(go(1.0), 2), "plain"),
@@ -213,9 +214,16 @@ def measure(robot, phase):
     return rows
 
 
-def broken_rules(phase, rows):
+def must_hold(robot, phase):
+    """The G1 pays more for leaning, so its clumsiest walk has to be faster to beat standing."""
+    clumsy = "forwards 0.3 m/s, worst style"
+    return [("forwards 1.0 m/s, worst style" if robot == "g1" and better == clumsy else better, worse, gammas)
+            for better, worse, gammas in MUST_HOLD[phase]]
+
+
+def broken_rules(robot, phase, rows):
     return [f"{better} ({rows[better][0][gamma]:.1f}) should beat {worse} ({rows[worse][0][gamma]:.1f}) at gamma {gamma}"
-            for better, worse, gammas in MUST_HOLD[phase] for gamma in gammas
+            for better, worse, gammas in must_hold(robot, phase) for gamma in gammas
             if rows[better][0][gamma] <= rows[worse][0][gamma]]
 
 
@@ -226,7 +234,7 @@ def as_markdown(robot, phase, rows):
         cells = [name, f"{seconds:.1f}", f"{gain:.1f}", end, *(f"{total[g]:.0f}" for g in GAMMAS),
                  *(f"{term:.0f}" for term in terms)]
         lines.append("| " + " | ".join(cells) + " |")
-    broken = broken_rules(phase, rows)
+    broken = broken_rules(robot, phase, rows)
     lines.append("\n" + ("\n".join(f"- BROKEN: {rule}" for rule in broken) or f"All {len(MUST_HOLD[phase])} rules hold."))
     return "\n".join(lines)
 

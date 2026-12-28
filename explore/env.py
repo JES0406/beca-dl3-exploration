@@ -59,8 +59,9 @@ WEIGHTS = {
     # Leaning the torso, for a robot whose torso moves on its base (G1; for the others, `tilt` is enough).
     # A share of what is left of the progress after the gait term, so that moving forwards still always
     # earns something. The G1 swung its torso far to each side at every step, and its camera with it.
-    # Not more: a slow and clumsy first walk must still beat standing (explore/reward_table.py).
-    "torso": -0.25,
+    # At -0.25 it still leaned 25 degrees. This much is for a robot that already stands and steps: the
+    # clumsiest walk possible no longer beats standing at 0.3 m/s, only at 1 m/s (explore/reward_table.py).
+    "torso": -0.7,
     # Room for error around the boxes. Never more than `alive`: waiting beside a box
     # never costs, so running into it to end the episode never pays.
     "proximity": -0.15,
@@ -74,7 +75,7 @@ SWING = 0.3              # rad, trial "swing": the largest bend, times the patte
 SWING_PATTERN = {"go2": (0, 1, -2), "go2_d1": (0, 1, -2),      # hip, thigh, calf
                  "g1": (-1, 0, 0, 2, -1, 0)}                 # hip pitch, roll, yaw, knee, ankle pitch, roll
 FULL_TILT = 0.5          # the tilt term is full at 30 degrees: sin(30 deg)
-FREE_LEAN, FULL_LEAN = 0.1, 0.5   # sines: the torso term starts at 6 degrees, normal in a walk, and is full at 30
+FREE_LEAN, FULL_LEAN = 0.1, 0.35  # sines: the torso term starts at 6 degrees, normal in a walk, and is full at 20
 FULL_JERK = 1.0          # ... the jerk term when actions change by this much per step (root mean square)
 FULL_POSTURE = 0.5       # ... the posture term this many rad from the default pose (root mean square)
 MARGIN = 0.7             # m from the robot's centre to a box face where the proximity term starts

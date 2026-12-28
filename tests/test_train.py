@@ -153,3 +153,54 @@ def test_resuming_for_longer_needs_approval(monkeypatch):
 def test_commit_is_recorded():
     commit = subprocess.run(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     assert runs.git_commit().startswith(commit) and len(commit) == 40
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "sac"])
+def test_a_new_run_can_start_from_a_saved_policy(algorithm, monkeypatch, tmp_path):
+    monkeypatch.setattr(callbacks, "WINDOW", 5)
+    first = run(algorithm, {"ppo": 5, "sac": 12}[algorithm])
+    start = first / "stand_passed"
+    steps, before = read_state(start)["steps"], Policy(start)
+    seen = {}
+    learn = runs.ALGORITHMS[algorithm].learn
+
+    def look(model, *args, **kwargs):
+        seen["same"] = all(torch.equal(a.cpu(), b) for a, b in
+                           zip(model.policy.state_dict().values(), before.model.policy.state_dict().values()))
+        return learn(model, *args, **kwargs)
+
+    monkeypatch.setattr(runs.ALGORITHMS[algorithm], "learn", look)
+    settings = {**config(algorithm, 3), "name": "y", "seed": 1, "start_from": os.path.relpath(start, REPO)}
+    second = train.train(settings, evidence=False, env_class=FakeEnv)
+    state = read_state(second / "final")
+    assert seen["same"]
+    assert state["steps"] > steps and state["hours"] * 3600 < 5        # the steps count on, the hours do not
+    assert state["curriculum"]["phase"] == "walk"
+    assert read_state(first / "final")["steps"] != state["steps"]      # the first run is left as it was
+
+
+def test_start_from_must_match(monkeypatch, tmp_path):
+    source = tmp_path / "a"
+    source.mkdir()
+    (source / "config.json").write_text(json.dumps({**config("ppo", 1), "trial": "none"}))
+    monkeypatch.setattr(sys, "argv", ["train", "ppo", "--name", "b", "--robot", "g1", "--start-from", str(source)])
+    with pytest.raises(SystemExit, match="robot"):
+        train.main()
+
+
+def test_target_critics_cannot_run_away():
+    env = FakeEnv("go2", "onboard")
+    model = train.make_model("sac", env, buffer_size=100)
+    for saved in (False, True):
+        if saved:       # the limit is also there after loading
+            model.save(runs.RUNS / "m.zip")
+            model = runs.ALGORITHMS["sac"].load(runs.RUNS / "m.zip", device="cpu")
+        policy = model.policy
+        with torch.no_grad():
+            for network in (policy.critic, policy.critic_target):
+                for q in network.q_networks:
+                    q[-1].bias += 1e5
+        obs = {key: torch.as_tensor(space.sample()[None]).to(model.device).float() for key, space in model.observation_space.spaces.items()}
+        action = torch.zeros(1, *model.action_space.shape, device=model.device)
+        assert all((q == policy.VALUE_LIMIT).all() for q in policy.critic_target(obs, action))
+        assert all((q > 1e4).all() for q in policy.critic(obs, action))      # those that learn are free: a cut has no gradient

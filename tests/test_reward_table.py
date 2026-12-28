@@ -10,7 +10,7 @@ from explore.robots import ROBOTS
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_the_right_behaviour_pays(robot, phase):
     rows = measure(robot, phase)
-    assert broken_rules(phase, rows) == []
+    assert broken_rules(robot, phase, rows) == []
     if phase != "stand":
         best = max(rows, key=lambda name: rows[name][0][0.995])
         assert best == {"walk": "forwards 1.0 m/s, stepping", "dodge": "dodge at 1.0 m/s, stepping"}[phase]

@@ -256,7 +256,7 @@ def test_only_a_leaning_g1_torso_costs(make_env, monkeypatch):
             assert moved < 0 or terms["progress"] + terms["gait"] + terms["torso"] > 0     # forwards always earns
     straight, little, right, left = np.reshape(costs, (4, 3))
     assert np.allclose(straight, 0) and np.allclose(little, 0, atol=0.02) and np.allclose(right, left, atol=0.02)
-    assert 0.1 < right[0] < 0.15 and np.isclose(right[1], 0.2 * right[0]) and np.isclose(right[2], 0)
+    assert 0.5 < right[0] < 0.62 and np.isclose(right[1], 0.2 * right[0]) and np.isclose(right[2], 0)
     dog = make_env("go2", phase="walk")
     dog.reset(seed=0)
     assert dog._leaning() == 0

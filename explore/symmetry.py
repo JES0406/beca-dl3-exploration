@@ -147,13 +147,16 @@ class SymmetricActor(Actor):
 
 
 class SymmetricCritic(ContinuousCritic):
+    limit = None      # answers are cut to -limit ... limit, if given
+
     def __init__(self, *args, mirror, **kwargs):
         self.mirror = mirror
         super().__init__(*args, **kwargs)
 
     def forward(self, obs, actions):
         both = torch.cat([actions, self.mirror.action(actions)])
-        return tuple(average_values(q) for q in super().forward(self.mirror.double(obs), both))
+        values = tuple(average_values(q) for q in super().forward(self.mirror.double(obs), both))
+        return values if self.limit is None else tuple(q.clamp(-self.limit, self.limit) for q in values)
 
     def q1_forward(self, obs, actions):
         both = torch.cat([actions, self.mirror.action(actions)])
@@ -162,11 +165,21 @@ class SymmetricCritic(ContinuousCritic):
 
 class SymmetricSACPolicy(SACMultiInputPolicy):
     """SB3's policy with a symmetric actor and critics (the target critics too:
-    they are built by the same make_critic)."""
+    they are built by the same make_critic).
+
+    The target critics cannot answer beyond +-VALUE_LIMIT. The critics learn from them, so
+    without a limit an error can feed itself: in one run the values went from 150 to 100,000
+    within an hour and the robot forgot how to walk."""
+
+    VALUE_LIMIT = 300.0     # a step earns at most 1.15, so at gamma 0.995 no state is worth more than 230, plus the entropy
 
     def __init__(self, *args, mirror, **kwargs):
         self.mirror = mirror
         super().__init__(*args, **kwargs)
+
+    def _build(self, lr_schedule):
+        super()._build(lr_schedule)
+        self.critic_target.limit = self.VALUE_LIMIT
 
     def _get_constructor_parameters(self):
         return {**super()._get_constructor_parameters(), "mirror": self.mirror}
