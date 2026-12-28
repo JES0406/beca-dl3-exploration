@@ -1,6 +1,7 @@
 """What happens around the training loop. Stable-Baselines3 calls these at every step.
 
     PhaseCurriculum       stand -> walk -> dodge, on measured success
+    TorsoRamp             G1: leaning costs more and more, as the robot walks
     AdaptiveLearningRate  PPO: the learning rate follows the size of each update
     RefillBuffer          SAC, resumed: no learning until the replay buffer has data again
     Progress              rates and health to TensorBoard and to progress.json
@@ -19,6 +20,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.utils import ConstantSchedule
 
 from explore.common import CONTROL_HZ, FULL_DENSITY, REPO
+from explore.env import WEIGHTS
 from explore.runs import save, write_json
 
 PHASES = ("stand", "walk", "dodge")
@@ -105,6 +107,51 @@ class PhaseCurriculum(BaseCallback):
         self.history.append([self.num_timesteps, phase, self.density])
         self.training_env.env_method("set_phase", phase, self.density)
         print(f"step {self.num_timesteps}: phase {phase}, {self.density:.3f} boxes per m2", flush=True)
+
+
+class TorsoRamp(BaseCallback):
+    """For a robot with a torso that leans (G1). First walk in any way, then learn to do it
+    upright: the penalty for leaning grows from FIRST to its full weight in STEPS steps.
+    A step up needs at least PATIENCE episodes since the last change, and a mean gain of PASS_GAIN
+    over the last WINDOW; if that mean falls below half of it, one step down. While the robot
+    learns to stand, nothing changes. Not by falls: with the noise of training, a G1 that
+    walks 20 m still falls in half of its episodes."""
+
+    FIRST = -0.25
+    STEPS = 6
+    PATIENCE = 200
+
+    def __init__(self, curriculum, level=0):
+        super().__init__()
+        self.curriculum, self.level = curriculum, level
+        self.gains = deque(maxlen=WINDOW)
+        self.count = 0              # episodes since the last change
+
+    @property
+    def weight(self):
+        return self.FIRST + (WEIGHTS["torso"] - self.FIRST) * self.level / self.STEPS
+
+    def _on_training_start(self):
+        self.training_env.env_method("set_torso_weight", self.weight)
+
+    def _on_step(self):
+        if self.locals["dones"][0] and self.curriculum.phase != "stand":
+            self.gains.append(self.locals["infos"][0]["gain"])
+            self.count += 1
+            if len(self.gains) == WINDOW:
+                gain = np.mean(self.gains)
+                if gain >= PASS_GAIN and self.count >= self.PATIENCE and self.level < self.STEPS:
+                    self._change(self.level + 1)
+                elif gain < PASS_GAIN / 2 and self.level > 0:
+                    self._change(self.level - 1)
+            self.logger.record("curriculum/torso_weight", self.weight)
+        return True
+
+    def _change(self, level):
+        self.level, self.count = level, 0
+        self.gains.clear()
+        self.training_env.env_method("set_torso_weight", self.weight)
+        print(f"step {self.num_timesteps}: torso weight {self.weight:.3f}", flush=True)
 
 
 class AdaptiveLearningRate(BaseCallback):
@@ -230,9 +277,10 @@ class Keeper(BaseCallback):
 
     CHECKPOINT_MINUTES = 60
 
-    def __init__(self, folder, hours, curriculum, learning_rate=None, hours_before=0.0, evidence=True):
+    def __init__(self, folder, hours, curriculum, learning_rate=None, hours_before=0.0, evidence=True, torso=None):
         super().__init__()
         self.folder, self.hours, self.curriculum, self.learning_rate = folder, hours, curriculum, learning_rate
+        self.torso = torso
         self.hours_before = hours_before      # used by this run before it was resumed
         self.evidence = evidence
         self.phase = curriculum.phase
@@ -270,6 +318,8 @@ class Keeper(BaseCallback):
                  "curriculum": self.curriculum.state(), "hours": self.hours_used()}
         if self.learning_rate is not None:
             state["learning_rate"] = self.learning_rate.rate
+        if self.torso is not None:
+            state["torso_level"] = self.torso.level
         save(self.folder / name, self.model, state)
         print(f"step {self.model.num_timesteps}: saved {name}", flush=True)
         # An hourly checkpoint gives way to a newer one; the end of a phase never does.

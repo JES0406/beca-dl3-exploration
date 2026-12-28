@@ -204,3 +204,14 @@ def test_target_critics_cannot_run_away():
         action = torch.zeros(1, *model.action_space.shape, device=model.device)
         assert all((q == policy.VALUE_LIMIT).all() for q in policy.critic_target(obs, action))
         assert all((q > 1e4).all() for q in policy.critic(obs, action))      # those that learn are free: a cut has no gradient
+
+
+def test_the_torso_level_is_saved(monkeypatch):
+    settings = {**config("ppo", 2), "robot": "g1"}
+    folder = train.train(settings, evidence=False, env_class=FakeEnv, **SMALL["ppo"])
+    state = read_state(folder / "final")
+    assert state["torso_level"] == 0
+    state["torso_level"] = 4
+    (folder / "final" / "state.json").write_text(json.dumps(state))
+    again = train.train({**settings, "hours": 5 / 3600}, resume=True, evidence=False, env_class=FakeEnv)
+    assert read_state(again / "final")["torso_level"] in (3, 4)      # 3 if the fake robot stopped walking

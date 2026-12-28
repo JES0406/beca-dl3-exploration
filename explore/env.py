@@ -59,8 +59,8 @@ WEIGHTS = {
     # Leaning the torso, for a robot whose torso moves on its base (G1; for the others, `tilt` is enough).
     # A share of what is left of the progress after the gait term, so that moving forwards still always
     # earns something. The G1 swung its torso far to each side at every step, and its camera with it.
-    # At -0.25 it still leaned 25 degrees. This much is for a robot that already stands and steps: the
-    # clumsiest walk possible no longer beats standing at 0.3 m/s, only at 1 m/s (explore/reward_table.py).
+    # At -0.25 it still leaned 25 degrees. In training it starts there and grows to this as the robot walks
+    # (TorsoRamp in explore/callbacks.py): at -0.7 from the start, a clumsy first walk would not beat standing.
     "torso": -0.7,
     # Room for error around the boxes. Never more than `alive`: waiting beside a box
     # never costs, so running into it to end the episode never pays.
@@ -122,6 +122,7 @@ class ExploreEnv(gym.Env):
         if trial not in TRIALS:
             raise ValueError(f"trial {trial!r} is not one of {TRIALS}")
         self.trial = trial
+        self.torso_weight = WEIGHTS["torso"]
         self.robot = ROBOTS[robot]
         self.hide_boxes = hide_boxes
         self.render_mode = render_mode
@@ -153,6 +154,9 @@ class ExploreEnv(gym.Env):
         if phase not in PHASES:
             raise ValueError(f"phase {phase!r} is not one of {PHASES}")
         self.next_phase, self.next_density = phase, density
+
+    def set_torso_weight(self, weight):
+        self.torso_weight = weight
 
     # -- Gymnasium API -----------------------------------------------------------
 
@@ -309,6 +313,7 @@ class ExploreEnv(gym.Env):
             "end": float(terminated),
         }
         terms = {name: WEIGHTS[name] * value for name, value in values.items()}
+        terms["torso"] = self.torso_weight * values["torso"]
         if self.trial == "lift":
             terms["lift"] = 0.0 if self.phase == "stand" else LIFT * self.lift()
         return terms

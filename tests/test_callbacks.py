@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from explore import callbacks
-from explore.callbacks import AdaptiveLearningRate, PhaseCurriculum, RefillBuffer
+from explore.callbacks import AdaptiveLearningRate, PhaseCurriculum, RefillBuffer, TorsoRamp
 from explore.common import FULL_DENSITY
 
 
@@ -163,3 +163,44 @@ def test_evidence_queue(monkeypatch, tmp_path):
     for _ in range(5):
         keeper._start_evidence()
     assert started == ["1", "stand_passed", "4"]
+
+
+def ramp(phase="walk", level=0):
+    r = TorsoRamp(SimpleNamespace(phase=phase), level)
+    asked = []
+    venv = SimpleNamespace(env_method=lambda name, *args: asked.append((name, *args)))
+    r.model = SimpleNamespace(logger=SimpleNamespace(record=lambda *_: None), get_env=lambda: venv)
+    r._on_training_start()
+
+    def play(count, gain):
+        for _ in range(count):
+            r.locals = {"dones": [True], "infos": [{"gain": gain}]}
+            assert r._on_step()
+    return r, asked, play
+
+
+def test_torso_penalty_grows_as_the_robot_walks():
+    r, asked, play = ramp()
+    assert asked == [("set_torso_weight", -0.25)]
+    play(500, 9.0)
+    assert r.level == 0                             # does not walk well enough
+    play(17, 12.0)                                  # now the mean of the last 50 is 10
+    assert r.level == 1 and asked[-1] == ("set_torso_weight", pytest.approx(-0.325))
+    play(199, 12.0)
+    assert r.level == 1                             # not before 200 episodes
+    play(1 + 200 * 10, 12.0)
+    assert r.level == r.STEPS and asked[-1] == ("set_torso_weight", pytest.approx(-0.7))
+    play(35, 2.0)
+    assert r.level == r.STEPS                       # the mean of the last 50 is still 5
+    play(1, 2.0)
+    assert r.level == r.STEPS - 1                   # it forgot how to walk: one step back
+    play(5000, 2.0)
+    assert r.level == 0
+
+
+def test_torso_penalty_waits_for_standing_and_comes_back():
+    r, asked, play = ramp(phase="stand")
+    play(1000, 20.0)
+    assert r.level == 0
+    r, asked, play = ramp(level=3)                  # a resumed run
+    assert asked == [("set_torso_weight", pytest.approx(-0.475))]

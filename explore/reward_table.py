@@ -202,9 +202,11 @@ def totals(steps):
     return {gamma: float(rewards @ gamma ** np.arange(len(rewards))) for gamma in GAMMAS}
 
 
-def measure(robot, phase):
+def measure(robot, phase, torso_weight=None):
     """name -> (totals, sum of each term, seconds, m gained, how it ended)."""
     env = Puppet(robot, phase)
+    if torso_weight is not None:
+        env.set_torso_weight(torso_weight)
     rows = {}
     for name, (script, style) in SCRIPTS[phase].items():
         steps, info = env.play(script, style)
@@ -214,16 +216,17 @@ def measure(robot, phase):
     return rows
 
 
-def must_hold(robot, phase):
-    """The G1 pays more for leaning, so its clumsiest walk has to be faster to beat standing."""
-    clumsy = "forwards 0.3 m/s, worst style"
-    return [("forwards 1.0 m/s, worst style" if robot == "g1" and better == clumsy else better, worse, gammas)
+def must_hold(robot, phase, torso_weight=None):
+    """With its full weight for leaning, reached only once it walks, the clumsiest walk of the G1 has to
+    be faster to beat standing."""
+    clumsy, full = "forwards 0.3 m/s, worst style", torso_weight in (None, WEIGHTS["torso"])
+    return [("forwards 1.0 m/s, worst style" if robot == "g1" and full and better == clumsy else better, worse, gammas)
             for better, worse, gammas in MUST_HOLD[phase]]
 
 
-def broken_rules(robot, phase, rows):
+def broken_rules(robot, phase, rows, torso_weight=None):
     return [f"{better} ({rows[better][0][gamma]:.1f}) should beat {worse} ({rows[worse][0][gamma]:.1f}) at gamma {gamma}"
-            for better, worse, gammas in must_hold(robot, phase) for gamma in gammas
+            for better, worse, gammas in must_hold(robot, phase, torso_weight) for gamma in gammas
             if rows[better][0][gamma] <= rows[worse][0][gamma]]
 
 

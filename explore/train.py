@@ -34,7 +34,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, VecTransposeImage
 
 from explore.buffer import FrameReplayBuffer
-from explore.callbacks import AdaptiveLearningRate, Keeper, PhaseCurriculum, Progress, RefillBuffer
+from explore.callbacks import AdaptiveLearningRate, Keeper, PhaseCurriculum, Progress, RefillBuffer, TorsoRamp
 from explore.common import REPO
 from explore.env import TRIALS, ExploreEnv
 from explore.robots import ROBOTS
@@ -130,8 +130,10 @@ def train(config, resume=False, evidence=True, env_class=ExploreEnv, **changes):
     model.tensorboard_log = str(folder / "tensorboard")
 
     rate = AdaptiveLearningRate(state["learning_rate"] if latest else model.learning_rate) if algorithm == "ppo" else None
-    keeper = Keeper(folder, config["hours"], curriculum, rate, state.get("hours", 0.0), evidence)
-    callbacks = [curriculum, Progress(folder, curriculum, keeper), keeper]
+    robot = ROBOTS[config["robot"]]
+    torso = TorsoRamp(curriculum, state.get("torso_level", 0)) if robot.torso != robot.base else None
+    keeper = Keeper(folder, config["hours"], curriculum, rate, state.get("hours", 0.0), evidence, torso)
+    callbacks = [curriculum, Progress(folder, curriculum, keeper), keeper] + ([torso] if torso else [])
     if algorithm == "ppo":
         callbacks.append(rate)
     elif latest:

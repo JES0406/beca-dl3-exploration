@@ -33,6 +33,9 @@ class FakeEnv(gym.Env):
     def set_phase(self, phase, density=0.0):
         self.next_phase = (phase, density)
 
+    def set_torso_weight(self, weight):
+        self.torso_weight = weight
+
     def observe(self):
         if self.t % (CONTROL_HZ // CAMERA_HZ) == 0:
             self.image = self.np_random.integers(0, 256, (64, 64, 3), dtype=np.uint8)
