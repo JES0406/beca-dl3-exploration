@@ -54,12 +54,12 @@ def scramble(policy):
             p.add_(0.3 * torch.randn_like(p) if p.dim() < 2 else 0.02 * torch.randn_like(p))
 
 
-def make(algorithm, env=None):
+def make(algorithm, env=None, critic_norm=True):
     env = env or DummyVecEnv([RandomEnv])
     if algorithm is PPO:
         return PPO(SymmetricPPOPolicy, env, policy_kwargs={"mirror": MIRROR}, n_steps=32, batch_size=16,
                    n_epochs=2, device="cpu", seed=0)
-    return SAC(SymmetricSACPolicy, env, policy_kwargs={"mirror": MIRROR}, buffer_size=200, learning_starts=20,
+    return SAC(SymmetricSACPolicy, env, policy_kwargs={"mirror": MIRROR, "critic_norm": critic_norm}, buffer_size=200, learning_starts=20,
                batch_size=16, device="cpu", seed=0)
 
 
@@ -214,3 +214,41 @@ def test_normaliser_and_policy_together(algorithm):
     action = model.predict(env.normalize_obs(obs), deterministic=True)[0]
     mirrored = model.predict(env.normalize_obs(MIRROR.observation(obs)), deterministic=True)[0]
     assert np.allclose(mirrored, MIRROR.action(action), atol=1e-4)
+
+
+def values_after_scaling(critic_norm, scale):
+    """Values of a new critic before and after all its hidden fully connected layers grow by `scale`."""
+    model = make(SAC, critic_norm=critic_norm)
+    obs = tensors(model.policy, batch())
+    actions = torch.rand(16, 5) * 2 - 1
+    with torch.no_grad():
+        before = torch.cat(model.critic(obs, actions), 1)
+        layers = [m for m in model.critic.modules() if isinstance(m, torch.nn.Linear) and m.out_features > 1]
+        assert len(layers) == 5       # one after the images, two in each of the two critics
+        for layer in layers:
+            layer.weight *= scale
+            layer.bias *= scale
+        return before, torch.cat(model.critic(obs, actions), 1)
+
+
+def test_a_normalised_critic_does_not_grow_with_its_weights():
+    before, after = values_after_scaling(True, 30.0)
+    assert torch.allclose(before, after, atol=1e-2)
+    before, after = values_after_scaling(False, 30.0)
+    assert (after - before).abs().max() > 10
+
+
+def test_the_normalised_critic_is_learned_copied_and_saved(tmp_path):
+    model = make(SAC)
+    norms = [m for m in model.critic.modules() if isinstance(m, torch.nn.LayerNorm)]
+    assert len(norms) == 5 and not any(isinstance(m, torch.nn.LayerNorm) for m in model.actor.modules())
+    learned = {id(p) for group in model.critic.optimizer.param_groups for p in group["params"]}
+    assert all(id(p) in learned for norm in norms for p in norm.parameters())
+    start = norms[0].weight.detach().clone()
+    model.learn(60)
+    assert not torch.equal(start, norms[0].weight)
+    model.save(tmp_path / "model.zip")
+    loaded = SAC.load(tmp_path / "model.zip", device="cpu")
+    for name in ("critic", "critic_target"):
+        ours, theirs = getattr(model, name).state_dict(), getattr(loaded, name).state_dict()
+        assert ours.keys() == theirs.keys() and all(torch.equal(ours[k], theirs[k]) for k in ours)

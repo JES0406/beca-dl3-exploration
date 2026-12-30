@@ -75,7 +75,7 @@ SETTINGS = {
         train_freq=1,            # learn after every step ...
         gradient_steps=1,        # ... once: the usual ratio of SAC
         ent_coef="auto_0.1",     # found automatically, but from 0.1 instead of 1: a step's reward is 1.15 at most
-        policy_kwargs=dict(net_arch=[256, 256]),
+        policy_kwargs=dict(net_arch=[256, 256], critic_norm=True),   # keeps the critics from running away (explore/symmetry.py)
     ),
 }
 

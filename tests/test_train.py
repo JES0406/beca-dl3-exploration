@@ -188,6 +188,11 @@ def test_start_from_must_match(monkeypatch, tmp_path):
         train.main()
 
 
+def test_sac_trains_with_a_normalised_critic():
+    model = train.make_model("sac", FakeEnv("go2", "onboard"), buffer_size=100)
+    assert sum(isinstance(m, torch.nn.LayerNorm) for m in model.critic_target.modules()) == 5
+
+
 def test_target_critics_cannot_run_away():
     env = FakeEnv("go2", "onboard")
     model = train.make_model("sac", env, buffer_size=100)

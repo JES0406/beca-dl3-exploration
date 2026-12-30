@@ -146,12 +146,31 @@ class SymmetricActor(Actor):
         return self.mirror.average_actions(mean), self.mirror.average_spread(log_std), extra
 
 
+def add_layer_norm(network):
+    """Put a LayerNorm between every fully connected layer of `network` and the ReLU after it."""
+    for parent in list(network.modules()):
+        if not isinstance(parent, torch.nn.Sequential):
+            continue
+        layers = []
+        for layer, after in zip(parent, [*parent[1:], None]):
+            layers.append(layer)
+            if isinstance(layer, torch.nn.Linear) and isinstance(after, torch.nn.ReLU):
+                layers.append(torch.nn.LayerNorm(layer.out_features))
+        for i, layer in enumerate(layers):
+            parent.add_module(str(i), layer)     # replaces what had this number
+
+
 class SymmetricCritic(ContinuousCritic):
     limit = None      # answers are cut to -limit ... limit, if given
 
-    def __init__(self, *args, mirror, **kwargs):
+    def __init__(self, *args, mirror, norm=False, **kwargs):
+        """norm: LayerNorm in all fully connected layers, also the one after the images."""
         self.mirror = mirror
         super().__init__(*args, **kwargs)
+        if norm:
+            if self.share_features_extractor:
+                raise ValueError("a normalised critic needs an image network of its own")
+            add_layer_norm(self)
 
     def forward(self, obs, actions):
         both = torch.cat([actions, self.mirror.action(actions)])
@@ -169,12 +188,17 @@ class SymmetricSACPolicy(SACMultiInputPolicy):
 
     The target critics cannot answer beyond +-VALUE_LIMIT. The critics learn from them, so
     without a limit an error can feed itself: in one run the values went from 150 to 100,000
-    within an hour and the robot forgot how to walk."""
+    within an hour and the robot forgot how to walk.
+
+    critic_norm: LayerNorm in the critics. In another run their weights grew without end (from
+    22 to 640 in 8.7 million steps), their errors with them, and they led the actor astray.
+    With it, the size of a hidden layer's weights no longer changes what the critic says.
+    Off unless asked for, so that policies saved before it still load."""
 
     VALUE_LIMIT = 300.0     # a step earns at most 1.15, so at gamma 0.995 no state is worth more than 230, plus the entropy
 
-    def __init__(self, *args, mirror, **kwargs):
-        self.mirror = mirror
+    def __init__(self, *args, mirror, critic_norm=False, **kwargs):
+        self.mirror, self.critic_norm = mirror, critic_norm
         super().__init__(*args, **kwargs)
 
     def _build(self, lr_schedule):
@@ -182,7 +206,7 @@ class SymmetricSACPolicy(SACMultiInputPolicy):
         self.critic_target.limit = self.VALUE_LIMIT
 
     def _get_constructor_parameters(self):
-        return {**super()._get_constructor_parameters(), "mirror": self.mirror}
+        return {**super()._get_constructor_parameters(), "mirror": self.mirror, "critic_norm": self.critic_norm}
 
     def make_actor(self, features_extractor=None):
         kwargs = self._update_features_extractor(self.actor_kwargs, features_extractor)
@@ -190,7 +214,7 @@ class SymmetricSACPolicy(SACMultiInputPolicy):
 
     def make_critic(self, features_extractor=None):
         kwargs = self._update_features_extractor(self.critic_kwargs, features_extractor)
-        return SymmetricCritic(mirror=self.mirror, **kwargs).to(self.device)
+        return SymmetricCritic(mirror=self.mirror, norm=self.critic_norm, **kwargs).to(self.device)
 
 
 # -- The normaliser --------------------------------------------------------------
