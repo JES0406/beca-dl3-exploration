@@ -9,6 +9,12 @@ For each saved policy it plays some episodes with exploration, as in training, a
   update    one training update of a copy of the critic, on a batch without and with ONE fall or
             hit: loss, size of the gradient, and how much the values of all OTHER states move
   policy    size of the exploration noise, and whether the actions sit at their limits
+  wear      for actor and critic: size of the weights, share of units that never fire, and how many
+            independent directions the last layer still uses (of 256)
+
+With --compare, the first policy (good) is set against the last one (bad): on the same situations,
+which of their two actions does each critic like better? If the late critic prefers the bad
+actions, the critic misled the actor; if it prefers the good ones, the actor did not follow it.
 """
 
 import argparse
@@ -36,10 +42,11 @@ def play(model, env, episodes, seed):
         with torch.no_grad():
             tensor, _ = model.policy.obs_to_tensor(obs)
             action, logp = model.actor.action_log_prob(tensor)
+        before = {k: v.copy() for k, v in venv.get_original_obs().items()}
         after, reward, done, info = venv.step(action.cpu().numpy())
         info = info[0]
         last = info["terminal_observation"] if done[0] else {k: v[0] for k, v in after.items()}
-        steps.append(dict(obs={k: v[0].copy() for k, v in obs.items()}, next={k: np.array(v) for k, v in last.items()},
+        steps.append(dict(raw={k: v[0] for k, v in before.items()}, obs={k: v[0].copy() for k, v in obs.items()}, next={k: np.array(v) for k, v in last.items()},
                           action=action[0].cpu().numpy(), logp=float(logp), reward=float(reward[0]), episode=done_episodes, t=t,
                           end=bool(done[0]), died=bool(done[0]) and not info.get("TimeLimit.truncated", False),
                           gain=env.unwrapped.start_distance - env.unwrapped.distance if not done[0] else info["gain"]))
@@ -60,6 +67,44 @@ def in_parts(function, steps, size=512):
 
 def describe(name, x):
     return f"{name} {np.mean(x):7.1f}" if len(x) else f"{name}       -"
+
+
+def wear(network, last_layers, run):
+    """Weight size, share of dead units, and directions used by the last hidden layer, on the inputs given by run()."""
+    fired, features, hooks = [], [], []
+    for module in network.modules():
+        if isinstance(module, torch.nn.ReLU):
+            hooks.append(module.register_forward_hook(lambda _, __, out: fired.append((out > 0).transpose(0, 1).flatten(1).any(1))))
+    for layer in last_layers:
+        hooks.append(layer.register_forward_hook(lambda _, inputs, __: features.append(inputs[0])))
+    with torch.no_grad():
+        run()
+    for hook in hooks:
+        hook.remove()
+    alive = torch.cat(fired).float().mean().item()
+    share = [torch.linalg.svdvals(f).cumsum(0) for f in features]
+    directions = np.mean([int((s / s[-1] < 0.99).sum()) + 1 for s in share])
+    size = torch.sqrt(sum((p ** 2).sum() for p in network.parameters())).item()
+    return f"weights {size:.0f}, {1 - alive:.0%} dead units, {directions:.0f} directions"
+
+
+def compare(good, bad, seed):
+    """good, bad: (folder, model, steps)."""
+    rng = np.random.default_rng(seed)
+    print(f"\n== actions of {good[0]} (good) against {bad[0]} (bad)")
+    for where, (_, _, steps) in (("good", good), ("bad", bad)):
+        chosen = [steps[i] for i in rng.choice(len(steps), min(1000, len(steps)), replace=False)]
+        raw = {k: np.stack([s["raw"][k] for s in chosen]) for k in chosen[0]["raw"]}
+        inputs = {name: {k: torch.as_tensor(v, dtype=torch.float32 if k != "image" else None) for k, v in model.get_vec_normalize_env().normalize_obs(raw).items()}
+                  for name, (_, model, _) in (("good", good), ("bad", bad))}
+        with torch.no_grad():
+            action = {name: torch.tanh(model.actor.get_action_dist_params(inputs[name])[0]) for name, (_, model, _) in (("good", good), ("bad", bad))}
+            for name, (_, model, _) in (("good", good), ("bad", bad)):
+                value = {a: torch.min(torch.cat(model.critic(inputs[name], action[a]), 1), 1).values for a in action}
+                gap = value["good"] - value["bad"]
+                print(f"        situations of the {where:4} policy, critic of the {name:4} one: good action worth {gap.mean():+.2f} against the bad one "
+                      f"(median {gap.median():+.2f}); prefers the good action in {(gap > 0).float().mean():.0%}")
+        print(f"        situations of the {where:4} policy: the two actions differ by {(action['good'] - action['bad']).abs().mean():.2f} of a possible 2", flush=True)
 
 
 def look(folder, episodes, seed):
@@ -125,10 +170,10 @@ def look(folder, episodes, seed):
     # One update of a copy of the critic, with the optimiser's memory as it was saved
     rng = np.random.default_rng(seed)
     normal, deadly = np.flatnonzero(~died), np.flatnonzero(died)
-    held = [steps[i] for i in rng.choice(normal, 256, replace=False)]
+    held = [steps[i] for i in rng.choice(normal, min(256, len(normal) // 2), replace=False)]
     results = {"without": [], "with one": []}
     for repeat in range(12):
-        batch = rng.choice(normal, BATCH, replace=False)
+        batch = rng.choice(normal, BATCH, replace=len(normal) < 2 * BATCH)
         for name in results:
             if name == "with one":
                 if not len(deadly):
@@ -139,7 +184,7 @@ def look(folder, episodes, seed):
             optimizer = torch.optim.Adam(critic.parameters(), lr=3e-4)
             optimizer.load_state_dict(copy.deepcopy(model.critic.optimizer.state_dict()))
             part, wanted = [steps[i] for i in batch], torch.as_tensor(target[batch], dtype=torch.float32)[:, None]
-            other = [s for s in held if not any(s is p for p in part)]
+            other = [s for s in held if not any(s is p for p in part)] or held
             now = lambda: critic(stack(other, "obs"), actions[[index[id(s)] for s in other]])[0]
             with torch.no_grad():
                 before = now()
@@ -156,22 +201,30 @@ def look(folder, episodes, seed):
             m = np.median(rows, axis=0)
             print(f"update  {name:9} loss {m[0]:7.1f}, gradient {m[1]:8.1f}, other states' values move by {m[2]:.2f} (mean shift {m[3]:+.2f})")
 
+    probe = rng.choice(len(steps), 512)
+    seen = stack([steps[i] for i in probe], "obs")
     with torch.no_grad():
-        mean, log_std, _ = model.actor.get_action_dist_params(stack([steps[i] for i in rng.choice(len(steps), 512)], "obs"))
+        mean, log_std, _ = model.actor.get_action_dist_params(seen)
     print(f"policy  noise before the tanh: median {log_std.exp().median():.2f}, largest joint {log_std.exp().mean(0).max():.2f}; "
           f"{(mean.abs() > 2).float().mean():.0%} of the mean actions at the limit; entropy {-logp.mean():.1f} (asked: {model.target_entropy:.0f})", flush=True)
+    print("wear    actor:", wear(model.actor, [model.actor.mu], lambda: model.actor.get_action_dist_params(seen)),
+          "| critic:", wear(model.critic, [q[-1] for q in model.critic.q_networks], lambda: model.critic(seen, actions[probe])),
+          f"| {model._n_updates} updates", flush=True)
     env.close()
+    return folder, model, steps
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("policies", nargs="+")
     parser.add_argument("--episodes", type=int, default=10)
+    parser.add_argument("--compare", action="store_true")
     parser.add_argument("--seed", type=int, default=123)
     args = parser.parse_args()
     torch.set_num_threads(2)
-    for folder in args.policies:
-        look(folder, args.episodes, args.seed)
+    looks = [look(folder, args.episodes, args.seed) for folder in args.policies]
+    if args.compare:
+        compare(looks[0], looks[-1], args.seed)
 
 
 if __name__ == "__main__":
