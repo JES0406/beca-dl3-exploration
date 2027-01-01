@@ -4,6 +4,7 @@
     TorsoRamp             G1: leaning costs more and more, as the robot walks
     AdaptiveLearningRate  PPO: the learning rate follows the size of each update
     RefillBuffer          SAC, resumed: no learning until the replay buffer has data again
+    Sight                 SAC: does the action still depend on the image?
     Progress              rates and health to TensorBoard and to progress.json
     Keeper                saves checkpoints, starts their evidence, stops when the hours are over
 """
@@ -16,6 +17,7 @@ import time
 from collections import deque
 
 import numpy as np
+import torch
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.utils import ConstantSchedule
 
@@ -201,6 +203,31 @@ class RefillBuffer(BaseCallback):
         if self.model.replay_buffer.size() >= self.steps:
             self.model.gradient_steps = self.gradient_steps
         return True
+
+
+class Sight(BaseCallback):
+    """SAC only. Every EVERY steps, on situations from the replay buffer, to TensorBoard:
+    health/sight          how much the action changes if each situation gets the image of another:
+                          0 is a blind policy. A healthy one that dodged was at 0.3 and more
+    health/highest_value  the most the critics promise: more than can be earned means they run away"""
+
+    EVERY = 5000
+    SITUATIONS = 256
+
+    def _on_step(self):
+        buffer = self.model.replay_buffer
+        if self.num_timesteps % self.EVERY == 0 and buffer.size() >= self.SITUATIONS:
+            self.logger.record("health/sight", self.measure(buffer))
+        return True
+
+    def measure(self, buffer):
+        batch = buffer.sample(self.SITUATIONS, env=self.model.get_vec_normalize_env())
+        obs, actor = batch.observations, self.model.actor
+        with torch.no_grad():
+            action = actor(obs, deterministic=True)
+            change = action - actor({**obs, "image": obs["image"].roll(1, 0)}, deterministic=True)
+            self.logger.record("health/highest_value", max(q.max().item() for q in self.model.critic(obs, batch.actions)))
+        return change.abs().mean().item()
 
 
 class Progress(BaseCallback):

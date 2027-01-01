@@ -220,3 +220,23 @@ def test_the_torso_level_is_saved(monkeypatch):
     (folder / "final" / "state.json").write_text(json.dumps(state))
     again = train.train({**settings, "hours": 5 / 3600}, resume=True, evidence=False, env_class=FakeEnv)
     assert read_state(again / "final")["torso_level"] in (3, 4)      # 3 if the fake robot stopped walking
+
+
+def test_a_blind_policy_is_noticed():
+    model = train.make_model("sac", FakeEnv("go2", "onboard"), buffer_size=600, learning_starts=300)
+    sight = callbacks.Sight()
+    model.learn(320, sight)
+    assert sight.measure(model.replay_buffer) > 1e-5
+    with torch.no_grad():       # its layer after the image never fires again
+        model.actor.features_extractor.extractors["image"].own[1].bias -= 100
+    assert sight.measure(model.replay_buffer) == 0
+
+
+def test_sac_writes_its_sight_to_tensorboard(monkeypatch):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    monkeypatch.setattr(callbacks.Sight, "EVERY", 50)
+    monkeypatch.setattr(callbacks.Sight, "SITUATIONS", 16)
+    folder = train.train(config("sac", 2), evidence=False, env_class=FakeEnv, **SMALL["sac"])
+    events = EventAccumulator(str(next(folder.glob("tensorboard/*"))))
+    events.Reload()
+    assert {"health/sight", "health/highest_value"} <= set(events.Tags()["scalars"])

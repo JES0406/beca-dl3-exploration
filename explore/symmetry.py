@@ -182,6 +182,21 @@ class SymmetricCritic(ContinuousCritic):
         return average_values(super().q1_forward(self.mirror.double(obs), both))
 
 
+class SharedEye(torch.nn.Module):
+    """The actor's view of the image: the critic's convolutions, then a layer of its own.
+    The critic alone trains the convolutions; here they are only looked through."""
+
+    def __init__(self, convolutions, features, size):
+        super().__init__()
+        self.eye = [convolutions]      # in a list, so that they do not count as the actor's own
+        self.own = torch.nn.Sequential(torch.nn.Linear(features, size), torch.nn.LayerNorm(size), torch.nn.ReLU())
+
+    def forward(self, image):
+        with torch.no_grad():
+            seen = self.eye[0](image)
+        return self.own(seen)
+
+
 class SymmetricSACPolicy(SACMultiInputPolicy):
     """SB3's policy with a symmetric actor and critics (the target critics too:
     they are built by the same make_critic).
@@ -193,20 +208,31 @@ class SymmetricSACPolicy(SACMultiInputPolicy):
     critic_norm: LayerNorm in the critics. In another run their weights grew without end (from
     22 to 640 in 8.7 million steps), their errors with them, and they led the actor astray.
     With it, the size of a hidden layer's weights no longer changes what the critic says.
-    Off unless asked for, so that policies saved before it still load."""
+
+    shared_eye: the actor looks through the critic's convolutions (SharedEye), as in SAC-AE
+    (arXiv 1910.01741) and DrQ (2004.13649). With convolutions of its own, in one run their last
+    layer died while the robot learned to stand and walk, when the image is of no use yet: no unit
+    ever fired again, no gradient could bring it back, and the robot never saw a box.
+
+    Both are off unless asked for, so that policies saved before them still load."""
 
     VALUE_LIMIT = 300.0     # a step earns at most 1.15, so at gamma 0.995 no state is worth more than 230, plus the entropy
 
-    def __init__(self, *args, mirror, critic_norm=False, **kwargs):
-        self.mirror, self.critic_norm = mirror, critic_norm
+    def __init__(self, *args, mirror, critic_norm=False, shared_eye=False, **kwargs):
+        self.mirror, self.critic_norm, self.shared_eye = mirror, critic_norm, shared_eye
         super().__init__(*args, **kwargs)
 
     def _build(self, lr_schedule):
         super()._build(lr_schedule)
         self.critic_target.limit = self.VALUE_LIMIT
+        if self.shared_eye:
+            theirs, ours = self.critic.features_extractor.extractors["image"], self.actor.features_extractor.extractors
+            layer = ours["image"].linear[0]
+            ours["image"] = SharedEye(theirs.cnn, layer.in_features, layer.out_features).to(self.device)
+            self.actor.optimizer = self.optimizer_class(self.actor.parameters(), lr=lr_schedule(1), **self.optimizer_kwargs)
 
     def _get_constructor_parameters(self):
-        return {**super()._get_constructor_parameters(), "mirror": self.mirror, "critic_norm": self.critic_norm}
+        return {**super()._get_constructor_parameters(), "mirror": self.mirror, "critic_norm": self.critic_norm, "shared_eye": self.shared_eye}
 
     def make_actor(self, features_extractor=None):
         kwargs = self._update_features_extractor(self.actor_kwargs, features_extractor)

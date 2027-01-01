@@ -54,12 +54,12 @@ def scramble(policy):
             p.add_(0.3 * torch.randn_like(p) if p.dim() < 2 else 0.02 * torch.randn_like(p))
 
 
-def make(algorithm, env=None, critic_norm=True):
+def make(algorithm, env=None, critic_norm=True, shared_eye=True):
     env = env or DummyVecEnv([RandomEnv])
     if algorithm is PPO:
         return PPO(SymmetricPPOPolicy, env, policy_kwargs={"mirror": MIRROR}, n_steps=32, batch_size=16,
                    n_epochs=2, device="cpu", seed=0)
-    return SAC(SymmetricSACPolicy, env, policy_kwargs={"mirror": MIRROR, "critic_norm": critic_norm}, buffer_size=200, learning_starts=20,
+    return SAC(SymmetricSACPolicy, env, policy_kwargs={"mirror": MIRROR, "critic_norm": critic_norm, "shared_eye": shared_eye}, buffer_size=200, learning_starts=20,
                batch_size=16, device="cpu", seed=0)
 
 
@@ -241,7 +241,7 @@ def test_a_normalised_critic_does_not_grow_with_its_weights():
 def test_the_normalised_critic_is_learned_copied_and_saved(tmp_path):
     model = make(SAC)
     norms = [m for m in model.critic.modules() if isinstance(m, torch.nn.LayerNorm)]
-    assert len(norms) == 5 and not any(isinstance(m, torch.nn.LayerNorm) for m in model.actor.modules())
+    assert len(norms) == 5
     learned = {id(p) for group in model.critic.optimizer.param_groups for p in group["params"]}
     assert all(id(p) in learned for norm in norms for p in norm.parameters())
     start = norms[0].weight.detach().clone()
@@ -252,3 +252,59 @@ def test_the_normalised_critic_is_learned_copied_and_saved(tmp_path):
     for name in ("critic", "critic_target"):
         ours, theirs = getattr(model, name).state_dict(), getattr(loaded, name).state_dict()
         assert ours.keys() == theirs.keys() and all(torch.equal(ours[k], theirs[k]) for k in ours)
+
+
+def conv_layers(critic):
+    return [p for m in critic.modules() if isinstance(m, torch.nn.Conv2d) for p in m.parameters()]
+
+
+def test_the_actor_sees_through_the_critics_eye():
+    model = make(SAC)
+    obs, actor, critic = tensors(model.policy, batch()), model.actor, model.critic
+    assert not any(isinstance(m, torch.nn.Conv2d) for m in actor.modules())      # none of its own to lose
+    act = lambda: actor.get_action_dist_params(obs)[0]
+    before = act()
+    with torch.no_grad():
+        for p in conv_layers(critic):
+            p.mul_(-1.0)
+    assert not torch.allclose(before, act())                                     # it is the critic's eye, not a copy
+    before, blind = act(), {**obs, "image": torch.zeros_like(obs["image"])}
+    assert not torch.allclose(before, actor.get_action_dist_params(blind)[0])
+
+
+def test_only_the_critic_trains_the_shared_eye():
+    model = make(SAC)
+    obs, eye = tensors(model.policy, batch()), conv_layers(model.critic)
+    assert len(eye) == 6
+    model.actor.get_action_dist_params(obs)[0].square().sum().backward()
+    assert all(p.grad is None for p in eye)
+    assert all(p.grad is not None for p in model.actor.features_extractor.parameters())
+    ids = lambda optimizer: {id(p) for group in optimizer.param_groups for p in group["params"]}
+    assert not ids(model.actor.optimizer) & {id(p) for p in model.critic.parameters()}
+    assert ids(model.actor.optimizer) == {id(p) for p in model.actor.parameters()}
+    assert {id(p) for p in eye} <= ids(model.critic.optimizer)
+    start = [p.detach().clone() for p in eye]
+    model.learn(60)
+    assert all(not torch.equal(a, b) for a, b in zip(start, eye))
+
+
+def test_the_shared_eye_survives_saving_and_training_goes_on(tmp_path):
+    model = make(SAC)
+    model.learn(40)
+    model.save(tmp_path / "model.zip")
+    loaded = SAC.load(tmp_path / "model.zip", env=model.get_env(), device="cpu")
+    obs = batch()
+    assert np.allclose(model.predict(obs, deterministic=True)[0], loaded.predict(obs, deterministic=True)[0], atol=1e-6)
+    eye = conv_layers(loaded.critic)
+    assert loaded.actor.features_extractor.extractors["image"].eye[0] is loaded.critic.features_extractor.extractors["image"].cnn
+    start = eye[0].detach().clone()
+    loaded.learn(40)
+    assert not torch.equal(start, eye[0])
+
+
+def test_policies_from_before_the_shared_eye_still_work(tmp_path):
+    model = make(SAC, shared_eye=False)
+    assert sum(isinstance(m, torch.nn.Conv2d) for m in model.actor.modules()) == 3
+    model.save(tmp_path / "model.zip")
+    obs = batch()
+    assert np.allclose(SAC.load(tmp_path / "model.zip", device="cpu").predict(obs, deterministic=True)[0], model.predict(obs, deterministic=True)[0], atol=1e-6)

@@ -34,7 +34,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, VecTransposeImage
 
 from explore.buffer import FrameReplayBuffer
-from explore.callbacks import AdaptiveLearningRate, Keeper, PhaseCurriculum, Progress, RefillBuffer, TorsoRamp
+from explore.callbacks import AdaptiveLearningRate, Keeper, PhaseCurriculum, Progress, RefillBuffer, Sight, TorsoRamp
 from explore.common import REPO
 from explore.env import TRIALS, ExploreEnv
 from explore.robots import ROBOTS
@@ -75,7 +75,11 @@ SETTINGS = {
         train_freq=1,            # learn after every step ...
         gradient_steps=1,        # ... once: the usual ratio of SAC
         ent_coef="auto_0.1",     # found automatically, but from 0.1 instead of 1: a step's reward is 1.15 at most
-        policy_kwargs=dict(net_arch=[256, 256], critic_norm=True),   # keeps the critics from running away (explore/symmetry.py)
+        policy_kwargs=dict(
+            net_arch=[256, 256],
+            critic_norm=True,    # keeps the critics from running away (explore/symmetry.py)
+            shared_eye=True,     # keeps the actor from going blind (explore/symmetry.py)
+        ),
     ),
 }
 
@@ -136,8 +140,10 @@ def train(config, resume=False, evidence=True, env_class=ExploreEnv, **changes):
     callbacks = [curriculum, Progress(folder, curriculum, keeper), keeper] + ([torso] if torso else [])
     if algorithm == "ppo":
         callbacks.append(rate)
-    elif latest:
-        callbacks.append(RefillBuffer(REFILL))
+    else:
+        callbacks.append(Sight())
+        if latest:
+            callbacks.append(RefillBuffer(REFILL))
 
     # `kill` and Ctrl-C save the policy before ending
     before = {number: signal.signal(number, keeper.stop) for number in (signal.SIGTERM, signal.SIGINT)}
